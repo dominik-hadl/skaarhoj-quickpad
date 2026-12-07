@@ -276,6 +276,43 @@ func TestStartIsRepeatedForAnApplicationStartedLater(t *testing.T) {
 	h.nothingSent()
 }
 
+func TestStateIsReported(t *testing.T) {
+	cfg, err := config.Parse([]byte(testConfig))
+	if err != nil {
+		t.Fatal(err)
+	}
+	surface := &fakeSurface{events: make(chan panel.Event), leds: map[uint32]panel.LED{}, texts: map[uint32]panel.Text{}}
+	app := &fakeTarget{feedback: make(chan target.Message), sent: make(chan target.Message, 64)}
+	e := New(cfg, surface, map[string]target.Target{"app": app}, nil)
+	states := make(chan State, 16)
+	e.OnState = func(s State) { states <- s }
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { e.Run(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+
+	want := func(s State) {
+		t.Helper()
+		select {
+		case got := <-states:
+			if got != s {
+				t.Fatalf("state = %+v, want %+v", got, s)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("no state, want %+v", s)
+		}
+	}
+	want(State{Page: "track"})
+	surface.events <- panel.Event{Kind: panel.Connected}
+	want(State{PanelConnected: true, Page: "track"})
+	app.report("/play", 1.0)
+	want(State{PanelConnected: true, Reporting: true, Page: "track"})
+	surface.events <- panel.Event{Kind: panel.Press, Control: 7, Edge: panel.EdgeEncoder}
+	want(State{PanelConnected: true, Reporting: true, Page: "edit"})
+	surface.events <- panel.Event{Kind: panel.Disconnected}
+	want(State{Reporting: true, Page: "edit"})
+}
+
 func TestTapAndHold(t *testing.T) {
 	h := start(t)
 

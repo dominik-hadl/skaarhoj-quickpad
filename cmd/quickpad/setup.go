@@ -12,6 +12,7 @@ import (
 
 	"github.com/dominik-hadl/skaarhoj-quickpad/internal/config"
 	"github.com/dominik-hadl/skaarhoj-quickpad/internal/reaper"
+	"github.com/dominik-hadl/skaarhoj-quickpad/internal/service"
 	"github.com/dominik-hadl/skaarhoj-quickpad/profiles"
 )
 
@@ -61,7 +62,11 @@ func setup(args []string) error {
 	if fs.NArg() > 0 {
 		return errors.New("setup takes no arguments, only options")
 	}
-	cfg, from, err := loadConfig(*file)
+	files, err := configFiles(*file)
+	if err != nil {
+		return err
+	}
+	cfg, from, err := service.LoadConfig(files)
 	if err != nil {
 		return err
 	}
@@ -83,19 +88,16 @@ func setup(args []string) error {
 	return install(*dir, devices)
 }
 
+// install sets up REAPER and prints what was done.
 func install(dir string, devices []reaper.Device) error {
-	changed := false
-	for _, d := range devices {
-		done, err := reaper.Install(dir, d, profiles.ReaperOSC)
-		if err != nil {
-			return err
-		}
-		for _, line := range done {
-			changed = true
-			fmt.Println(line)
-		}
+	done, err := installDevices(dir, devices)
+	for _, line := range done {
+		fmt.Println(line)
 	}
-	if changed {
+	if err != nil {
+		return err
+	}
+	if len(done) > 0 {
 		fmt.Println("REAPER is set up. Start it, and leave quickpad running.")
 	} else {
 		fmt.Println("REAPER is set up already.")
@@ -103,40 +105,63 @@ func install(dir string, devices []reaper.Device) error {
 	return nil
 }
 
-// offerSetup checks whether REAPER on this computer is set up for the
-// configuration, and offers to do it if not.
-func offerSetup(cfg *config.Config) error {
-	var local []reaper.Device
+func installDevices(dir string, devices []reaper.Device) ([]string, error) {
+	var done []string
+	for _, d := range devices {
+		lines, err := reaper.Install(dir, d, profiles.ReaperOSC)
+		done = append(done, lines...)
+		if err != nil {
+			return done, err
+		}
+	}
+	return done, nil
+}
+
+// reaperSetup says what REAPER on this computer needs for the configuration.
+type reaperSetup struct {
+	dir     string
+	devices []reaper.Device // for the targets that are a REAPER on this computer
+	missing bool            // REAPER is there, but not set up for them
+}
+
+func checkReaper(cfg *config.Config) (reaperSetup, error) {
+	var rs reaperSetup
 	devices, err := reaperDevices(cfg, "127.0.0.1")
 	if err != nil {
-		return err
+		return rs, err
 	}
 	for i, name := range reaperTargets(cfg) {
 		// A REAPER on another computer is set up there.
 		if host, _, err := net.SplitHostPort(cfg.Targets[name].Send); err == nil {
 			if ip := net.ParseIP(host); host == "localhost" || (ip != nil && ip.IsLoopback()) {
-				local = append(local, devices[i])
+				rs.devices = append(rs.devices, devices[i])
 			}
 		}
 	}
-	if len(local) == 0 {
-		return nil
+	if len(rs.devices) == 0 {
+		return rs, nil
 	}
-	dir, err := reaper.ResourceDir()
-	if err != nil {
-		return nil
+	if rs.dir, err = reaper.ResourceDir(); err != nil {
+		return rs, err
 	}
-	missing := false
-	for _, d := range local {
-		ok, err := reaper.Installed(dir, d, profiles.ReaperOSC)
+	for _, d := range rs.devices {
+		ok, err := reaper.Installed(rs.dir, d, profiles.ReaperOSC)
 		if err != nil {
-			return nil // no REAPER here, or unreadable settings: nothing to offer
+			return rs, err // no REAPER here, or unreadable settings
 		}
-		missing = missing || !ok
+		rs.missing = rs.missing || !ok
 	}
-	if !missing {
-		return nil
+	return rs, nil
+}
+
+// offerSetup checks whether REAPER on this computer is set up for the
+// configuration, and offers to do it if not.
+func offerSetup(cfg *config.Config) error {
+	rs, err := checkReaper(cfg)
+	if err != nil || !rs.missing {
+		return nil // nothing to offer
 	}
+	dir, local := rs.dir, rs.devices
 
 	const hint = "REAPER is not set up for the panel yet. To do that: quickpad setup"
 	if !isTerminal(os.Stdin) {

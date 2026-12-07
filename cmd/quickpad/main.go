@@ -9,19 +9,17 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
-	"net"
 	"os"
 	"os/signal"
 	"sort"
-	"strconv"
 	"strings"
 	"syscall"
 	"text/tabwriter"
 	"time"
 
-	"github.com/dominik-hadl/skaarhoj-quickpad/internal/discover"
 	"github.com/dominik-hadl/skaarhoj-quickpad/internal/panel"
 	"github.com/dominik-hadl/skaarhoj-quickpad/internal/panel/paneltest"
+	"github.com/dominik-hadl/skaarhoj-quickpad/internal/service"
 	"github.com/dominik-hadl/skaarhoj-quickpad/profiles"
 )
 
@@ -33,6 +31,9 @@ Usage:
       quickpad.yaml from the current folder or the folder of the program, or
       else the built-in REAPER configuration. Without a panel address (here
       or in the configuration) the panel is looked for on the local network.
+
+  quickpad app
+      Run as an app in the macOS menu bar. Quickpad.app does this.
 
   quickpad setup [-config FILE] [-reaper-dir DIR] [-host ADDRESS] [-force]
       Prepare REAPER on this computer: add the OSC device and its pattern
@@ -63,8 +64,12 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	// Started without anything, as by a double click: run.
+	// Started without anything, as by a double click: run. Inside a macOS
+	// app that means the menu bar app.
 	command, args := "run", os.Args[1:]
+	if exe, err := os.Executable(); err == nil && len(args) == 0 && inAppBundle(exe) {
+		command = "app"
+	}
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") && !looksLikeAddress(args[0]) {
 		command, args = args[0], args[1:]
 	}
@@ -73,6 +78,8 @@ func main() {
 	switch command {
 	case "run":
 		err = run(ctx, args)
+	case "app":
+		err = runApp(ctx)
 	case "setup":
 		err = setup(args)
 	case "profile":
@@ -119,12 +126,7 @@ func isTerminal(f *os.File) bool {
 const settle = 300 * time.Millisecond
 
 // panelAddr adds the default Raw Panel port to an address without one.
-func panelAddr(addr string) string {
-	if _, _, err := net.SplitHostPort(addr); err != nil {
-		return net.JoinHostPort(addr, strconv.Itoa(discover.Port))
-	}
-	return addr
-}
+func panelAddr(addr string) string { return service.PanelAddr(addr) }
 
 func monitor(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("monitor", flag.ExitOnError)

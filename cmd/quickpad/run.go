@@ -9,43 +9,29 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"sync"
-	"syscall"
-	"time"
 
 	"github.com/dominik-hadl/skaarhoj-quickpad/internal/config"
 	"github.com/dominik-hadl/skaarhoj-quickpad/internal/discover"
-	"github.com/dominik-hadl/skaarhoj-quickpad/internal/engine"
-	"github.com/dominik-hadl/skaarhoj-quickpad/internal/panel"
-	"github.com/dominik-hadl/skaarhoj-quickpad/internal/target"
-	"github.com/dominik-hadl/skaarhoj-quickpad/internal/target/osctarget"
-	"github.com/dominik-hadl/skaarhoj-quickpad/profiles"
+	"github.com/dominik-hadl/skaarhoj-quickpad/internal/service"
 )
 
 const configName = "quickpad.yaml"
 
-// loadConfig reads the named configuration file. Without a name it is
-// quickpad.yaml from the current folder or from the folder of the program,
-// or else the built-in configuration.
-func loadConfig(file string) (cfg *config.Config, from string, err error) {
-	if file == "" {
-		candidates := []string{configName}
-		if exe, err := os.Executable(); err == nil {
-			candidates = append(candidates, filepath.Join(filepath.Dir(exe), configName))
+// configFiles are the places to look for a configuration file: the named
+// one, or else quickpad.yaml in the current folder and in the folder of the
+// program.
+func configFiles(named string) ([]string, error) {
+	if named != "" {
+		if _, err := os.Stat(named); err != nil {
+			return nil, err
 		}
-		for _, candidate := range candidates {
-			if _, err := os.Stat(candidate); err == nil {
-				file = candidate
-				break
-			}
-		}
+		return []string{named}, nil
 	}
-	if file == "" {
-		cfg, err = config.Parse(profiles.Reaper)
-		return cfg, "the built-in REAPER configuration", err
+	files := []string{configName}
+	if exe, err := os.Executable(); err == nil {
+		files = append(files, filepath.Join(filepath.Dir(exe), configName))
 	}
-	cfg, err = config.Load(file)
-	return cfg, file, err
+	return files, nil
 }
 
 func run(ctx context.Context, args []string) error {
@@ -57,71 +43,59 @@ func run(ctx context.Context, args []string) error {
 	if fs.NArg() > 1 {
 		return fmt.Errorf("run takes at most one panel address")
 	}
-	cfg, from, err := loadConfig(*file)
+	files, err := configFiles(*file)
 	if err != nil {
 		return err
 	}
-	if fs.NArg() == 1 {
-		cfg.Panel = fs.Arg(0)
+	cfg, from, err := service.LoadConfig(files)
+	if err != nil {
+		return err
 	}
 	fmt.Printf("quickpad %s, using %s\n", version, from)
-
-	level := slog.LevelInfo
-	if *verbose {
-		level = slog.LevelDebug
-	}
-	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
-
 	if !*noSetup {
 		if err := offerSetup(cfg); err != nil {
 			return err
 		}
 	}
 
-	targets := map[string]target.Target{}
-	for _, name := range targetNames(cfg) {
-		t := cfg.Targets[name]
-		osc, err := osctarget.New(t.Send, t.Listen, logger)
-		if errors.Is(err, syscall.EADDRINUSE) {
-			return fmt.Errorf("target %s: %s is in use. Is quickpad running already?", name, t.Listen)
-		}
-		if err != nil {
-			return fmt.Errorf("target %s: %w", name, err)
-		}
-		targets[name] = osc
-		fmt.Printf("%s: sending to %s, listening on %s\n", name, t.Send, osc.LocalAddr())
+	level := slog.LevelInfo
+	if *verbose {
+		level = slog.LevelDebug
 	}
+	var last service.State
+	return service.Run(ctx, service.Options{
+		ConfigFiles: files,
+		Panel:       fs.Arg(0),
+		Logger:      slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})),
+		OnState: func(s service.State) {
+			report(last, s)
+			last = s
+		},
+	})
+}
 
-	addr := cfg.Panel
-	if addr == "" || addr == "auto" {
-		if addr, err = findPanel(ctx); err != nil {
-			return err
-		}
-		if addr == "" {
-			return nil // stopped while looking
-		}
-	}
-	addr = panelAddr(addr)
-	fmt.Printf("Panel: %s (Ctrl-C to stop)\n", addr)
-
-	// The panel and the targets outlive the engine for a moment, so that it
-	// can blank the panel on the way out.
-	ioCtx, stopIO := context.WithCancel(context.Background())
-	var wg sync.WaitGroup
-	p := panel.New(addr, logger)
-	wg.Go(func() { p.Run(ioCtx) })
-	for name, t := range targets {
-		wg.Go(func() {
-			if err := t.Run(ioCtx); err != nil {
-				logger.Error("target stopped", "target", name, "err", err)
+// report prints what changed between two states of the service.
+func report(old, s service.State) {
+	switch {
+	case s.Phase == service.Searching && old.Phase != service.Searching:
+		fmt.Println("Looking for the panel on the local network ...")
+	case s.Blocked && !old.Blocked:
+		fmt.Println("The system does not let quickpad reach the local network. On a Mac, allow it")
+		fmt.Println("(or the terminal app) under System Settings > Privacy & Security > Local Network.")
+	case s.Phase == service.Searching && s.Searched == 1 && old.Searched == 0:
+		fmt.Println("None found yet. Is the panel on, on the same network as this computer, and in")
+		fmt.Println("Blue Pill mode? Still looking; or give its address: quickpad 192.168.1.50")
+	case s.Phase == service.Searching && s.Panel != "" && old.Panel == "":
+		fmt.Println("Found a panel at", s.Panel)
+		if len(s.Others) > 0 {
+			fmt.Println("There are more panels. To use another one, give its address:")
+			for _, p := range s.Others {
+				fmt.Println("  quickpad", p.Addr, "  #", p)
 			}
-		})
+		}
+	case s.Phase == service.Connecting && old.Phase != service.Connecting && old.Phase != service.Connected:
+		fmt.Printf("Panel: %s (Ctrl-C to stop)\n", s.Panel)
 	}
-	engine.New(cfg, p, targets, logger).Run(ctx)
-	time.Sleep(settle)
-	stopIO()
-	wg.Wait()
-	return nil
 }
 
 func targetNames(cfg *config.Config) []string {
@@ -131,41 +105,6 @@ func targetNames(cfg *config.Config) []string {
 	}
 	sort.Strings(names)
 	return names
-}
-
-// findPanel looks for a panel on the local network until there is one. It
-// returns "" when ctx ends first.
-func findPanel(ctx context.Context) (string, error) {
-	fmt.Println("Looking for the panel on the local network ...")
-	for told := false; ; {
-		found, err := discover.Find(ctx)
-		if ctx.Err() != nil {
-			return "", nil
-		}
-		if err != nil {
-			return "", err
-		}
-		if len(found) > 0 {
-			fmt.Println("Found", found[0])
-			if len(found) > 1 {
-				fmt.Println("There are more panels. To use another one, give its address:")
-				for _, p := range found[1:] {
-					fmt.Println("  quickpad", p.Addr, "  #", p)
-				}
-			}
-			return found[0].Addr, nil
-		}
-		if !told {
-			told = true
-			fmt.Println("None found yet. Is the panel on, on the same network as this computer, and in")
-			fmt.Println("Blue Pill mode? Still looking; or give its address: quickpad 192.168.1.50")
-		}
-		select {
-		case <-ctx.Done():
-			return "", nil
-		case <-time.After(3 * time.Second):
-		}
-	}
 }
 
 func find(ctx context.Context) error {

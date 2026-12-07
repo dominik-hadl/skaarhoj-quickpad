@@ -1,8 +1,10 @@
 // Command release builds the packages to hand to others: a zip for macOS
-// (one program for Apple Silicon and Intel) and one for Windows, each with
-// the program and a short guide.
+// with Quickpad.app (for Apple Silicon and Intel) and one for Windows with
+// quickpad.exe, each with a short guide.
 //
 //	go run ./tools/release [-version 1.0] [-out dist]
+//
+// It needs rcodesign to sign the app, which "mise install" provides.
 package main
 
 import (
@@ -11,22 +13,92 @@ import (
 	"debug/macho"
 	_ "embed"
 	"encoding/binary"
+	"errors"
 	"flag"
 	"fmt"
+	"image/png"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"text/template"
 	"time"
 )
 
-//go:embed README.txt
-var guide []byte
+//go:embed guide.txt
+var guideText string
+
+// guide returns the guide for one system.
+func guide(mac bool) ([]byte, error) {
+	t, err := template.New("guide").Parse(guideText)
+	if err != nil {
+		return nil, err
+	}
+	var out bytes.Buffer
+	err = t.Execute(&out, struct{ Mac bool }{mac})
+	return out.Bytes(), err
+}
+
+// infoPlist describes the app to macOS. LSUIElement makes it an app without
+// a Dock icon, as it lives in the menu bar.
+const infoPlist = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>Quickpad</string>
+	<key>CFBundleDisplayName</key>
+	<string>Quickpad</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.github.dominik-hadl.quickpad</string>
+	<key>CFBundleExecutable</key>
+	<string>Quickpad</string>
+	<key>CFBundleIconFile</key>
+	<string>Quickpad</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleShortVersionString</key>
+	<string>{{.}}</string>
+	<key>CFBundleVersion</key>
+	<string>{{.}}</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>12.0</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Quickpad connects to your SKAARHOJ Quick Pad on the local network.</string>
+</dict>
+</plist>
+`
+
+type file struct {
+	name string
+	mode os.FileMode
+	data []byte
+}
 
 func main() {
 	version := flag.String("version", "", "version to build (default: from git)")
 	out := flag.String("out", "dist", "`folder` for the packages")
+	preview := flag.String("icon", "", "only write the app icon to this PNG `file`")
 	flag.Parse()
+	if *preview != "" {
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, drawIcon(512)); err != nil {
+			fmt.Fprintln(os.Stderr, "release:", err)
+			os.Exit(1)
+		}
+		if err := os.WriteFile(*preview, buf.Bytes(), 0o644); err != nil {
+			fmt.Fprintln(os.Stderr, "release:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if *version == "" {
 		*version = gitVersion()
 	}
@@ -83,15 +155,45 @@ func release(version, out string) error {
 		return err
 	}
 
-	for name, program := range map[string]struct {
-		name string
-		data []byte
-	}{
-		"quickpad-macos.zip":   {"quickpad", mac},
-		"quickpad-windows.zip": {"quickpad.exe", windows},
+	var plist bytes.Buffer
+	if err := template.Must(template.New("plist").Parse(infoPlist)).Execute(&plist, version); err != nil {
+		return err
+	}
+	icon, err := icns()
+	if err != nil {
+		return err
+	}
+	macGuide, err := guide(true)
+	if err != nil {
+		return err
+	}
+	windowsGuide, err := guide(false)
+	if err != nil {
+		return err
+	}
+
+	app, err := signedApp(tmp, []file{
+		{"Quickpad.app/Contents/Info.plist", 0o644, plist.Bytes()},
+		{"Quickpad.app/Contents/PkgInfo", 0o644, []byte("APPL????")},
+		{"Quickpad.app/Contents/MacOS/Quickpad", 0o755, mac},
+		{"Quickpad.app/Contents/Resources/Quickpad.icns", 0o644, icon},
+	})
+	if err != nil {
+		return err
+	}
+	for i := range app {
+		app[i].name = "Quickpad/" + app[i].name
+	}
+
+	for name, files := range map[string][]file{
+		"quickpad-macos.zip": append(app, file{"Quickpad/README.txt", 0o644, macGuide}),
+		"quickpad-windows.zip": {
+			{"quickpad/quickpad.exe", 0o755, windows},
+			{"quickpad/README.txt", 0o644, windowsGuide},
+		},
 	} {
 		file := filepath.Join(out, name)
-		if err := writeZip(file, program.name, program.data); err != nil {
+		if err := writeZip(file, files); err != nil {
 			return err
 		}
 		fmt.Println("Wrote", file)
@@ -100,20 +202,80 @@ func release(version, out string) error {
 	return nil
 }
 
-// writeZip packs the program and the guide into a folder "quickpad".
-func writeZip(file, programName string, program []byte) error {
+// signedApp signs the app made of the given files and returns its files,
+// which then include the signature.
+//
+// The signature is "ad hoc": it names no developer, so macOS still warns
+// about the app the first time. But without it macOS does not take the
+// program for the app its Info.plist describes, and then refuses it the
+// local network even when the user has allowed that for the app.
+func signedApp(tmp string, files []file) ([]file, error) {
+	rcodesign, err := findTool("rcodesign")
+	if err != nil {
+		return nil, err
+	}
+	root := filepath.Join(tmp, "app")
+	for _, f := range files {
+		path := filepath.Join(root, filepath.FromSlash(f.name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(path, f.data, f.mode); err != nil {
+			return nil, err
+		}
+	}
+	if out, err := exec.Command(rcodesign, "sign", filepath.Join(root, "Quickpad.app")).CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("signing the app: %w\n%s", err, out)
+	}
+
+	var signed []file
+	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		name, _ := filepath.Rel(root, path)
+		signed = append(signed, file{filepath.ToSlash(name), info.Mode().Perm(), data})
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	sealed := false
+	for _, f := range signed {
+		sealed = sealed || f.name == "Quickpad.app/Contents/_CodeSignature/CodeResources"
+	}
+	if !sealed {
+		return nil, errors.New("signing the app left no signature in it")
+	}
+	return signed, nil
+}
+
+// findTool finds a tool that mise installs for this project.
+func findTool(name string) (string, error) {
+	if path, err := exec.LookPath(name); err == nil {
+		return path, nil
+	}
+	if out, err := exec.Command("mise", "which", name).Output(); err == nil {
+		return strings.TrimSpace(string(out)), nil
+	}
+	return "", fmt.Errorf("%s was not found: run \"mise install\" in this folder", name)
+}
+
+// writeZip packs files, keeping programs executable on macOS.
+func writeZip(name string, files []file) error {
 	var buf bytes.Buffer
 	z := zip.NewWriter(&buf)
-	for _, f := range []struct {
-		name string
-		mode os.FileMode
-		data []byte
-	}{
-		{"quickpad/" + programName, 0o755, program},
-		{"quickpad/README.txt", 0o644, guide},
-	} {
+	for _, f := range files {
 		header := &zip.FileHeader{Name: f.name, Method: zip.Deflate, Modified: time.Now()}
-		header.SetMode(f.mode) // keeps the program executable on macOS
+		header.SetMode(f.mode)
 		w, err := z.CreateHeader(header)
 		if err != nil {
 			return err
@@ -125,7 +287,7 @@ func writeZip(file, programName string, program []byte) error {
 	if err := z.Close(); err != nil {
 		return err
 	}
-	return os.WriteFile(file, buf.Bytes(), 0o644)
+	return os.WriteFile(name, buf.Bytes(), 0o644)
 }
 
 // universal joins macOS programs for several processors into one that runs

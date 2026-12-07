@@ -10,15 +10,33 @@ WHAT YOU NEED
   has saved its settings.
 
 
+{{if .Mac -}}
+GETTING STARTED
+
+1. Move Quickpad into the Applications folder.
+2. Open it. The first time, macOS refuses to open an app it does not know:
+   open the Terminal app, paste this line and press Enter, then open
+   Quickpad again.
+       xattr -cr /Applications/Quickpad.app
+3. Quickpad has no window. Its icon, a small grid, appears in the menu bar
+   at the top right of the screen. Click it for the menu.
+4. macOS asks whether Quickpad may find devices on the local network. Allow
+   it: that is how it reaches the panel.
+5. Quickpad offers to set up REAPER. Quit REAPER and choose "Set Up". This
+   adds the Quick Pad to REAPER's Preferences > Control/OSC/web (and keeps a
+   copy of the settings as they were).
+6. Start REAPER. The Quick Pad lights up and shows what each control does.
+
+The icon is dimmed until the panel is found. The menu says what Quickpad is
+waiting for. "Start at Login" starts it whenever you log in, so that the
+panel just works.
+{{- else -}}
 GETTING STARTED
 
 1. Quit REAPER.
-2. Start quickpad with a double click. It opens in a terminal window.
-     Mac: the first time, macOS refuses to open a program it does not know.
-          Open the Terminal app, type   xattr -cr   and a space, drag this
-          folder into the window, press Enter. Then double click quickpad.
-     Windows: if "Windows protected your PC" appears, choose "More info",
-          then "Run anyway".
+2. Start quickpad.exe with a double click. It opens in a terminal window.
+   If "Windows protected your PC" appears, choose "More info", then "Run
+   anyway".
 3. It asks "REAPER is not set up for the panel yet. Set it up now?". Press
    Enter. This adds the Quick Pad to REAPER's Preferences > Control/OSC/web
    (and keeps a copy of the settings as they were).
@@ -26,7 +44,8 @@ GETTING STARTED
 
 Leave the quickpad window open while you work. To stop, close it or press
 Ctrl-C in it. It finds the panel by itself; if it does not, start it with
-the panel's address from a terminal:   quickpad 192.168.1.50
+the panel's address from a terminal:   quickpad.exe 192.168.1.50
+{{- end}}
 
 
 THE CONTROLS
@@ -70,17 +89,34 @@ keeping the control down for half a second.
 
 CHANGING WHAT THE CONTROLS DO
 
-In a terminal, in this folder:   ./quickpad profile > quickpad.yaml
-(Windows:   quickpad.exe profile > quickpad.yaml)
+{{if .Mac -}}
+Choose "Edit Controls…" in the menu. A text file opens that says what every
+control shows and does, and explains itself. Quickpad uses your changes as
+soon as you save. If you make a mistake, the menu says what is wrong.
+{{- else -}}
+In a terminal, in this folder:   quickpad.exe profile > quickpad.yaml
 Edit quickpad.yaml, which explains itself, and start quickpad again. It
 uses the quickpad.yaml next to it when there is one.
+{{- end}}
 
 
 IF SOMETHING DOES NOT WORK
 
-- The panel stays dark: is it in Blue Pill mode and on the same network?
-  "quickpad find" lists the panels it can see.
+{{if .Mac -}}
+- The icon stays dimmed: the panel was not found. Is it in Blue Pill mode
+  and on the same network? Is Quickpad allowed under System Settings >
+  Privacy & Security > Local Network?
 - The panel shows the controls but REAPER does not react: in REAPER, look at
   Preferences > Control/OSC/web. There should be one device "Quickpad". If
-  it is missing, quit REAPER and run "quickpad setup".
-- "quickpad -verbose" shows everything the panel and REAPER send.
+  it is missing, quit REAPER and choose "Set Up REAPER…" in the menu.
+- "Show Log" in the menu shows what Quickpad has been doing.
+- Quickpad also works from a terminal:
+      /Applications/Quickpad.app/Contents/MacOS/Quickpad help
+{{- else -}}
+- The panel stays dark: is it in Blue Pill mode and on the same network?
+  "quickpad.exe find" lists the panels it can see.
+- The panel shows the controls but REAPER does not react: in REAPER, look at
+  Preferences > Control/OSC/web. There should be one device "Quickpad". If
+  it is missing, quit REAPER and run "quickpad.exe setup".
+- "quickpad.exe -verbose" shows everything the panel and REAPER send.
+{{- end}}

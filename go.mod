@@ -4,6 +4,7 @@ go 1.27
 
 require (
 	github.com/SKAARHOJ/rawpanel-lib v1.9.1
+	github.com/ebitengine/purego v0.11.3
 	go.yaml.in/yaml/v3 v3.0.5
 )
 

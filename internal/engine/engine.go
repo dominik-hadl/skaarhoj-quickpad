@@ -42,13 +42,18 @@ type Engine struct {
 	// HoldAfter is how long a control must be kept down for its hold
 	// action. Set it before Run.
 	HoldAfter time.Duration
+	// OnState, if set, is called from Run whenever the state changes, and
+	// once at the start. Set it before Run.
+	OnState func(State)
 
-	lateAfter time.Duration
-	started   time.Time
-	cfg       *config.Config
-	surface   Surface
-	targets   map[string]target.Target
-	log       *slog.Logger
+	state          State
+	panelConnected bool
+	lateAfter      time.Duration
+	started        time.Time
+	cfg            *config.Config
+	surface        Surface
+	targets        map[string]target.Target
+	log            *slog.Logger
 
 	page    int
 	ids     []uint32          // every control the configuration mentions
@@ -60,6 +65,16 @@ type Engine struct {
 	holdSeq int
 	dirty   bool
 	heard   map[string]bool // targets that have reported something
+}
+
+// State is what the engine knows about the panel and the applications.
+type State struct {
+	// PanelConnected says whether the panel is there.
+	PanelConnected bool
+	// Reporting says whether every application has reported something.
+	Reporting bool
+	// Page is the name of the page the panel shows.
+	Page string
 }
 
 type valueKey struct{ target, address string }
@@ -170,7 +185,9 @@ func (e *Engine) Run(ctx context.Context) {
 		e.sendStart(name)
 	}
 	e.render()
+	e.notify(true)
 	for {
+		e.notify(false)
 		select {
 		case <-ctx.Done():
 			for _, id := range e.ids {
@@ -194,6 +211,21 @@ func (e *Engine) Run(ctx context.Context) {
 			if e.dirty {
 				e.render()
 			}
+		}
+	}
+}
+
+// notify tells OnState about a changed state, or about any state if first.
+func (e *Engine) notify(first bool) {
+	state := State{
+		PanelConnected: e.panelConnected,
+		Reporting:      len(e.heard) == len(e.targets),
+		Page:           e.cfg.Pages[e.page].Name,
+	}
+	if first || state != e.state {
+		e.state = state
+		if e.OnState != nil {
+			e.OnState(state)
 		}
 	}
 }
@@ -229,8 +261,10 @@ func (e *Engine) handleEvent(ev panel.Event) {
 	switch ev.Kind {
 	case panel.Connected:
 		e.log.Info("panel connected")
+		e.panelConnected = true
 	case panel.Disconnected:
 		e.log.Warn("panel disconnected")
+		e.panelConnected = false
 		// Releases are lost with the connection, so let go of everything
 		// that was held: a rewind must not keep running.
 		held := e.held
