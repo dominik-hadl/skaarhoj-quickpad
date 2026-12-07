@@ -1,0 +1,46 @@
+# OSC patterns for the SKAARHOJ Quick Pad, installed by "quickpad setup".
+# It is a cut-down Default.ReaperOSC with the same addresses: REAPER only
+# reports what the panel shows, and the panel's track follows the track that
+# was last touched in REAPER.
+
+DEVICE_TRACK_COUNT 1
+DEVICE_SEND_COUNT 1
+DEVICE_RECEIVE_COUNT 1
+DEVICE_FX_COUNT 1
+DEVICE_FX_PARAM_COUNT 1
+DEVICE_FX_INST_PARAM_COUNT 1
+DEVICE_MARKER_COUNT 0
+DEVICE_REGION_COUNT 0
+
+REAPER_TRACK_FOLLOWS REAPER
+DEVICE_TRACK_FOLLOWS LAST_TOUCHED
+DEVICE_TRACK_BANK_FOLLOWS DEVICE
+DEVICE_FX_FOLLOWS DEVICE
+DEVICE_EQ INSERT
+DEVICE_ROTARY_CENTER 0
+
+TIME s/time/str
+BEAT s/beat/str
+METRONOME t/click
+REPEAT t/repeat
+RECORD t/record
+STOP t/stop
+PLAY t/play
+PAUSE t/pause
+SCRUB r/scrub
+TEMPO r/tempo/rotary s/tempo/str
+
+TRACK_NAME s/track/name
+TRACK_NUMBER s/track/number/str
+TRACK_MUTE b/track/mute t/track/mute/toggle
+TRACK_SOLO b/track/solo t/track/solo/toggle
+TRACK_REC_ARM b/track/recarm t/track/recarm/toggle
+TRACK_MONITOR b/track/monitor
+TRACK_VOLUME n/track/volume
+TRACK_VOLUME s/track/volume/str
+
+ACTION i/action t/action/@
+
+DEVICE_TRACK_FOLLOWS s/device/track/follows
+DEVICE_TRACK_FOLLOWS_DEVICE t/device/track/follows/device
+DEVICE_TRACK_FOLLOWS_LAST_TOUCHED t/device/track/follows/last_touched

@@ -1,0 +1,190 @@
+# REAPER on a SKAARHOJ Quick Pad, laid out for a recording session.
+#
+# This is the configuration that is built into quickpad. To change it, save a
+# copy as quickpad.yaml next to the program ("quickpad profile > quickpad.yaml")
+# and edit that.
+#
+# The Quick Pad's controls, as you look at it:
+#
+#     ( 7 )  ( 8 )  [ 9 ]  [ 10 ]  [ 11 ]  [ 12 ]      7 and 8 are the encoders
+#     [ 1 ]  [ 2 ]  [ 3 ]  [ 4 ]   [ 5 ]   [ 6 ]
+#
+#  Always:  ( 7 ) turn: move through the project   push: next page
+#           [ 1 ] previous marker (hold: go to start)
+#           [ 2 ] next marker (hold: go to end)
+#           [ 3 ] stop    [ 4 ] play    [ 5 ] record
+#           [ 6 ] undo (hold: redo)
+#
+#  Page "record":  ( 8 ) turn: choose the track   push: arm it
+#                  [ 9 ] input monitoring  [ 10 ] click  [ 11 ] loop
+#                  [ 12 ] add a marker (hold: save the project)
+#  Page "mix":     ( 8 ) turn: volume of the track   push: arm it
+#                  [ 9 ] previous track  [ 10 ] next track  [ 11 ] solo  [ 12 ] mute
+#  Page "setup":   ( 8 ) turn: tempo
+#                  [ 9 ] new track  [ 10 ] click  [ 11 ] loop  [ 12 ] save
+#
+# "quickpad setup" prepares REAPER for this. To do it by hand instead:
+# Preferences > Control/OSC/web > Add > "OSC (Open Sound Control)", mode
+# "Configure device IP + local port", device IP 127.0.0.1, device port 9000,
+# local listen port 8000.
+#
+# Numbers after /action are REAPER action IDs: right-click an action in
+# REAPER's Actions window and choose "Copy selected action command ID".
+
+# The Quick Pad's address, for example 192.168.1.50. Without it, quickpad
+# looks for the panel on the local network.
+# panel: 192.168.1.50
+
+targets:
+  reaper:
+    type: osc
+    app: reaper # lets "quickpad setup" prepare REAPER for this target
+    send: 127.0.0.1:8000
+    listen: 127.0.0.1:9000
+    start:
+      # Show the track that was last touched in REAPER on the track controls.
+      - send: /device/track/follows/last_touched
+      # "Control surface: Refresh all surfaces". REAPER only reports a value
+      # when it changes, so ask for everything once.
+      - send: /action
+        args: [41743]
+
+# The same on every page: transport along the bottom, position on encoder 7.
+global:
+  1:
+    title: "Hold: to start"
+    text: "<MARK"
+    led: {color: cyan}
+    press: {send: /action, args: [40172]} # Markers: Go to previous marker/project start
+    hold: {send: /action, args: [40042]} # Transport: Go to start of project
+  2:
+    title: "Hold: to end"
+    text: "MARK>"
+    led: {color: cyan}
+    press: {send: /action, args: [40173]} # Markers: Go to next marker/project end
+    hold: {send: /action, args: [40043]} # Transport: Go to end of project
+  3:
+    title: Transport
+    text: STOP
+    led: {color: white, when: /stop}
+    press: {send: /stop}
+  4:
+    title: Transport
+    text: PLAY
+    led: {color: green, when: /play}
+    press: {send: /play}
+  5:
+    title: Transport
+    text: REC
+    led: {color: red, when: /record, blink: 4}
+    press: {send: /record}
+  6:
+    title: "Hold: redo"
+    text: UNDO
+    led: {color: amber}
+    press: {send: /action, args: [40029]} # Edit: Undo
+    hold: {send: /action, args: [40030]} # Edit: Redo
+  7:
+    # Turn to move through the project, push for the next page. For bars and
+    # beats instead of the time, use /beat/str.
+    title: "Page: {page}"
+    text_from: /time/str
+    led: {color: purple}
+    turn:
+      cw: {send: /scrub, args: [1.0]}
+      ccw: {send: /scrub, args: [-1.0]}
+    press: {page: next}
+
+pages:
+  - name: record
+    controls:
+      8:
+        # Turn to choose the track, push to arm it. Red: armed.
+        title: "Push: arm"
+        text_from: /track/name
+        led: {color: red, when: /track/recarm, idle: "off"}
+        turn:
+          cw: {send: /action, args: [40285]} # Track: Go to next track
+          ccw: {send: /action, args: [40286]} # Track: Go to previous track
+        press: {send: /track/recarm/toggle}
+      9:
+        title: Input
+        text: MON
+        led: {color: green, when: /track/monitor}
+        press: {toggle: /track/monitor}
+      10:
+        title: Metronome
+        text: CLICK
+        led: {color: yellow, when: /click}
+        press: {send: /click}
+      11:
+        title: Repeat
+        text: LOOP
+        led: {color: blue, when: /repeat}
+        press: {send: /repeat}
+      12:
+        title: "Hold: save"
+        text: "+MARK"
+        led: {color: cyan}
+        press: {send: /action, args: [40157]} # Markers: Insert marker at current position
+        hold: {send: /action, args: [40026]} # File: Save project
+
+  - name: mix
+    controls:
+      8:
+        # Turn for the volume of the track, push to arm it. Red: armed.
+        title_from: /track/name
+        text_from: /track/volume/str
+        led: {color: red, when: /track/recarm, idle: "off"}
+        turn: {adjust: /track/volume, step: 0.01}
+        press: {send: /track/recarm/toggle}
+      9:
+        title: Track
+        text: PREV
+        led: {color: cyan}
+        press: {send: /action, args: [40286]} # Track: Go to previous track
+      10:
+        title: Track
+        text: NEXT
+        led: {color: cyan}
+        press: {send: /action, args: [40285]} # Track: Go to next track
+      11:
+        title: Track
+        text: SOLO
+        led: {color: yellow, when: /track/solo}
+        press: {send: /track/solo/toggle}
+      12:
+        title: Track
+        text: MUTE
+        led: {color: amber, when: /track/mute}
+        press: {send: /track/mute/toggle}
+
+  - name: setup
+    controls:
+      8:
+        title: Tempo
+        text_from: /tempo/str
+        led: {color: pink}
+        turn:
+          cw: {send: /tempo/rotary, args: [1.0]}
+          ccw: {send: /tempo/rotary, args: [-1.0]}
+      9:
+        title: Track
+        text: NEW
+        led: {color: green}
+        press: {send: /action, args: [40001]} # Track: Insert new track
+      10:
+        title: Metronome
+        text: CLICK
+        led: {color: yellow, when: /click}
+        press: {send: /click}
+      11:
+        title: Repeat
+        text: LOOP
+        led: {color: blue, when: /repeat}
+        press: {send: /repeat}
+      12:
+        title: Project
+        text: SAVE
+        led: {color: white}
+        press: {send: /action, args: [40026]} # File: Save project
