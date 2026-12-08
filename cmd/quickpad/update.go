@@ -66,18 +66,15 @@ func installUpdate(ctx context.Context, r update.Release, appPath string) error 
 }
 
 // updateOffer is the question whether to install a newer version: its
-// message and its explanation.
-func updateOffer(r update.Release) (message, detail string) {
-	notes := r.Notes
-	const most = 700
-	if len(notes) > most {
-		notes = strings.TrimSpace(notes[:strings.LastIndexAny(notes[:most], " \n")]) + " …"
-	}
+// title, the sentence under it, and what is new in it, to show as formatted
+// text.
+func updateOffer(r update.Release) (message, detail string, notes []noteBlock) {
+	notes = parseNotes(r.Notes)
 	detail = "You have " + appName + " " + version + "."
-	if notes != "" {
-		detail += "\n\n" + notes
+	if len(notes) > 0 {
+		detail += " This is new:"
 	}
-	return appName + " " + r.Version + " is available", detail
+	return appName + " " + r.Version + " is available", detail, notes
 }
 
 // updateProblem says in a sentence why the newest version is not known.

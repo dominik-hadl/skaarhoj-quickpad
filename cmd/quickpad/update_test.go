@@ -66,9 +66,10 @@ func TestUpdateFoundAndInstalled(t *testing.T) {
 	if found, ok := m.newerVersion(); !ok || found.Version != "0.8.0" {
 		t.Errorf("newerVersion = %+v, %v", found, ok)
 	}
-	message, detail := updateOffer(r)
-	if message != "Quickpad 0.8.0 is available" || !strings.Contains(detail, "You have Quickpad 0.7.0") || !strings.Contains(detail, "Better in every way") {
-		t.Errorf("offer = %q / %q", message, detail)
+	message, detail, notes := updateOffer(r)
+	if message != "Quickpad 0.8.0 is available" || !strings.Contains(detail, "You have Quickpad 0.7.0") ||
+		len(notes) != 1 || notes[0].text() != "Better in every way." {
+		t.Errorf("offer = %q / %q / %+v", message, detail, notes)
 	}
 
 	// Installing puts the new app in the place of the one in use.
@@ -90,14 +91,50 @@ func TestUpdateFoundAndInstalled(t *testing.T) {
 	}
 }
 
-func TestUpdateOfferIsShort(t *testing.T) {
-	long := strings.Repeat("A sentence of the notes. ", 100)
-	_, detail := updateOffer(update.Release{Version: "9.0.0", Notes: long})
-	if len(detail) > 800 || !strings.HasSuffix(detail, "…") {
-		t.Errorf("offer with long notes: %d characters, ends %q", len(detail), detail[len(detail)-10:])
+func TestUpdateOfferWithoutNotes(t *testing.T) {
+	if _, detail, notes := updateOffer(update.Release{Version: "9.0.0"}); len(notes) != 0 || strings.Contains(detail, "new") {
+		t.Errorf("offer without notes: %q, %+v", detail, notes)
 	}
-	if _, detail := updateOffer(update.Release{Version: "9.0.0"}); strings.Contains(detail, "\n") {
-		t.Errorf("offer without notes: %q", detail)
+}
+
+func TestNewerVersionIsOfferedOnceAfterTheStart(t *testing.T) {
+	released(t, "0.7.0", "0.8.0")
+	ctx := context.Background()
+	m := newAppModel(filepath.Join(t.TempDir(), "Quickpad", configName), slog.New(slog.DiscardHandler))
+	var offers []string
+	offer := func(r update.Release) { offers = append(offers, r.Version) }
+
+	// A later look only puts the line in the menu.
+	if wait := m.checkUpdate(ctx, false, offer); wait != updateEvery || len(offers) != 0 || m.view().Update == "" {
+		t.Errorf("a later look: wait %v, offers %v, menu line %q", wait, offers, m.view().Update)
+	}
+	// The look after the start offers the version, once.
+	m.checkUpdate(ctx, true, offer)
+	m.checkUpdate(ctx, true, offer)
+	if len(offers) != 1 || offers[0] != "0.8.0" {
+		t.Errorf("offers = %v, want 0.8.0 once", offers)
+	}
+	// Also after the app has been started again.
+	again := newAppModel(m.userConfig, slog.New(slog.DiscardHandler))
+	again.checkUpdate(ctx, true, offer)
+	if len(offers) != 1 {
+		t.Errorf("offered again after a new start: %v", offers)
+	}
+	if _, ok := again.newerVersion(); !ok {
+		t.Error("the menu has no line for the version that was offered before")
+	}
+
+	// Switched off, nothing is looked for.
+	quiet := newAppModel(filepath.Join(t.TempDir(), "Quickpad", configName), slog.New(slog.DiscardHandler))
+	quiet.setAutoUpdate(false)
+	if quiet.checkUpdate(ctx, true, offer); len(offers) != 1 || quiet.view().Update != "" {
+		t.Errorf("looked although switched off: offers %v, menu line %q", offers, quiet.view().Update)
+	}
+
+	// When GitHub cannot be asked, it is tried again soon.
+	updateAPI = "http://127.0.0.1:1"
+	if wait := m.checkUpdate(ctx, true, offer); wait != updateRetry {
+		t.Errorf("wait after a failure = %v, want %v", wait, updateRetry)
 	}
 }
 

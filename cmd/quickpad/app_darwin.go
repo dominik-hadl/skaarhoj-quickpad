@@ -65,6 +65,7 @@ type menuBar struct {
 
 	updateItem, autoUpdateItem objc.ID
 	updating                   bool // a newer version is being looked for or installed
+	asking                     int  // how many questions are on the screen
 
 	// queue is what other goroutines want done on the main thread.
 	queueMu sync.Mutex
@@ -122,7 +123,7 @@ func runApp(ctx context.Context) error {
 		ui.controller.Send(sel("performSelectorOnMainThread:withObject:waitUntilDone:"), sel("refresh:"), objc.ID(0), false)
 	}
 	go func() { model.supervise(runCtx); close(done) }()
-	go model.watchUpdates(runCtx)
+	go model.watchUpdates(runCtx, func(update.Release) { ui.onMain(ui.offerWhenFree) })
 	go func() {
 		<-ctx.Done() // asked to end from outside, as at logout
 		ui.stop()
@@ -552,13 +553,27 @@ func (ui *menuBar) offerUpdate() {
 	if !ok || ui.updating {
 		return
 	}
-	message, detail := updateOffer(r)
-	switch ui.alert(message, detail, "Install and Restart", "Later", "Show on GitHub") {
+	message, detail, notes := updateOffer(r)
+	var whatIsNew objc.ID
+	if len(notes) > 0 {
+		whatIsNew = notesView(notes)
+	}
+	switch ui.alertWith(whatIsNew, message, detail, "Install and Restart", "Later", "Show on GitHub") {
 	case 0:
 		ui.installUpdate(r)
 	case 2:
 		ui.open(r.Page)
 	}
+}
+
+// offerWhenFree offers the newer version that was found after the start, once
+// no other question is on the screen.
+func (ui *menuBar) offerWhenFree() {
+	if ui.asking > 0 {
+		time.AfterFunc(5*time.Second, func() { ui.onMain(ui.offerWhenFree) })
+		return
+	}
+	ui.offerUpdate()
 }
 
 // installUpdate downloads a newer version, puts it in the place of this app
@@ -638,11 +653,21 @@ func (ui *menuBar) toggleDirect() {
 // alert shows a message and returns the number of the button that was
 // chosen, counting from 0.
 func (ui *menuBar) alert(message, detail string, buttons ...string) int {
+	return ui.alertWith(0, message, detail, buttons...)
+}
+
+// alertWith is alert with a view under the text, if one is given.
+func (ui *menuBar) alertWith(view objc.ID, message, detail string, buttons ...string) int {
+	ui.asking++
+	defer func() { ui.asking-- }()
 	ui.app.Send(sel("activateIgnoringOtherApps:"), true)
 	alert := class("NSAlert").Send(sel("new"))
 	defer alert.Send(sel("release"))
 	alert.Send(sel("setMessageText:"), nsString(message))
 	alert.Send(sel("setInformativeText:"), nsString(detail))
+	if view != 0 {
+		alert.Send(sel("setAccessoryView:"), view)
+	}
 	for _, b := range buttons {
 		alert.Send(sel("addButtonWithTitle:"), nsString(b))
 	}

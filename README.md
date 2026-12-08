@@ -65,9 +65,11 @@ The USB port is a maintenance console only; it does not carry the Raw Panel
 protocol, so the panel is still controlled over the network.
 
 `quickpad update` looks for a newer version among the releases of this
-repository. The app does that once a day, shows a newer version in its menu
-and, when asked to, downloads it, puts it in the place of the app and starts
-again (`internal/update`). A release for that is the two packages of
+repository. The app does that when it starts and once a day, shows a newer
+version in its menu, asks once about each (with the notes of the release as
+formatted text) and, when asked to, downloads it, puts it in the place of the
+app and starts again (`internal/update`). The notes of a release are Markdown;
+the app shows titles, lists, bold, code and links. A release for that is the two packages of
 `go run ./tools/release -version X.Y.Z` on a release tagged `vX.Y.Z`.
 
 Other commands: `find` lists panels, `monitor HOST` shows a panel's controls

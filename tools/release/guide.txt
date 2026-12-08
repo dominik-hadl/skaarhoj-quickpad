@@ -162,13 +162,15 @@ uses the quickpad.yaml next to it when there is one.
 NEW VERSIONS
 
 {{if .Mac -}}
-Quickpad looks for a newer version once a day at
-https://github.com/dominik-hadl/skaarhoj-quickpad/releases and shows it at
-the top of its menu ("Update to Quickpad …"). Choose that line to see what
-is new and to install it: Quickpad downloads the new app, puts it in the
-place of this one and starts again. Nothing is installed without your
-asking. Help > "Check for Updates…" looks right away, and Settings > "Look
-for Updates Automatically" switches the daily look off.
+Quickpad looks for a newer version when it starts, and once a day after
+that, at https://github.com/dominik-hadl/skaarhoj-quickpad/releases
+A newer version shows at the top of the menu ("Update to Quickpad …"), and
+the first time it is found at a start, Quickpad asks whether to install it.
+The question says what is new. On "Install and Restart", Quickpad downloads
+the new app, puts it in the place of this one and starts again; on "Later",
+the line in the menu stays. Nothing is installed without your asking.
+Help > "Check for Updates…" looks right away, and Settings > "Look for
+Updates Automatically" switches off that Quickpad looks by itself.
 {{- else -}}
 "quickpad.exe update" says whether there is a newer version at
 https://github.com/dominik-hadl/skaarhoj-quickpad/releases

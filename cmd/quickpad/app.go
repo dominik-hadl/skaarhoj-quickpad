@@ -255,11 +255,12 @@ func (m *appModel) view() appView {
 	return v
 }
 
-// How often to look for a newer version, and how long after the start for
-// the first time.
+// How often to look for a newer version, how long after the start for the
+// first time, and how long after a time when GitHub could not be asked.
 const (
 	updateEvery = 24 * time.Hour
-	updateFirst = 20 * time.Second
+	updateFirst = 5 * time.Second
+	updateRetry = 10 * time.Minute
 )
 
 // The app looks for newer versions by itself unless there is a file that
@@ -315,30 +316,71 @@ func (m *appModel) newerVersion() (update.Release, bool) {
 	return *m.newer, true
 }
 
-// watchUpdates looks for a newer version now and then, until ctx ends. What
-// it finds shows in the menu; nothing is installed without being asked for.
-func (m *appModel) watchUpdates(ctx context.Context) {
+// A newer version is offered once by itself. Which one was is in a file next
+// to the controls file.
+
+func (m *appModel) offeredFile() string {
+	return filepath.Join(filepath.Dir(m.userConfig), "update-offered")
+}
+
+// offered reports whether this version has been offered before.
+func (m *appModel) offered(v string) bool {
+	was, err := os.ReadFile(m.offeredFile())
+	return err == nil && strings.TrimSpace(string(was)) == v
+}
+
+func (m *appModel) setOffered(v string) {
+	file := m.offeredFile()
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err == nil {
+		os.WriteFile(file, []byte(v+"\n"), 0o644)
+	}
+}
+
+// watchUpdates looks for a newer version shortly after the start and then
+// now and then, until ctx ends. What it finds shows in the menu, and nothing
+// is installed without being asked for. offer is called with a newer version
+// that the look after the start found, once for each version.
+func (m *appModel) watchUpdates(ctx context.Context, offer func(update.Release)) {
 	if !isRelease() {
+		m.log.Info("not looking for newer versions: this is not a released version", "version", version)
 		return
 	}
-	wait := updateFirst
+	wait, first := updateFirst, true
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-time.After(wait):
 		}
-		wait = updateEvery
-		if !m.autoUpdate() {
-			continue
-		}
-		switch r, newer, err := m.lookForUpdate(ctx); {
-		case err != nil:
-			m.log.Info("could not look for a newer version", "err", err)
-		case newer:
-			m.log.Info("a newer version is available", "version", r.Version)
+		wait = m.checkUpdate(ctx, first, offer)
+		first = false
+	}
+}
+
+// checkUpdate looks for a newer version once, if that is wanted, and returns
+// how long to wait until the next time. first says that it is the look after
+// the start, which is the one that offers what it finds.
+func (m *appModel) checkUpdate(ctx context.Context, first bool, offer func(update.Release)) time.Duration {
+	if !m.autoUpdate() {
+		return updateEvery
+	}
+	r, newer, err := m.lookForUpdate(ctx)
+	switch {
+	case err != nil:
+		m.log.Info("could not look for a newer version", "err", err)
+		return updateRetry
+	case !newer:
+		m.log.Info("looked for a newer version: this is the newest", "version", version)
+	default:
+		m.log.Info("a newer version is available", "version", r.Version)
+		// Not later than at the start: a question in the middle of a show
+		// is not welcome. The menu has the line for it.
+		if first && offer != nil && !m.offered(r.Version) {
+			m.setOffered(r.Version)
+			offer(r)
 		}
 	}
+	return updateEvery
 }
 
 // The explanations for a panel that is not found.
