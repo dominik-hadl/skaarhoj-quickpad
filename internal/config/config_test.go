@@ -58,6 +58,12 @@ func TestProblemsAreReported(t *testing.T) {
 		"unknown target":     {"title: Play", "target: resolume", `there is no target "resolume"`},
 		"reserved page":      {"name: main", "name: next", `"next" is reserved`},
 		"text twice":         {"title: Play", "title: Play, title_from: /x", "cannot both be set"},
+		"meter without from": {"title: Play", "meter: {mark: 0.5}", "needs from"},
+		"meter mark":         {"title: Play", "meter: {from: /vu, mark: 2}", "is not a level"},
+		"level with colour":  {"title: Play", "led: {level: /vu, color: red}", "cannot be combined"},
+		"level thresholds":   {"title: Play", "led: {level: /vu, yellow: 0.95}", "yellow below red"},
+		"red without level":  {"title: Play", "led: {color: red, red: 0.5}", "only go with level"},
+		"layout twice":       {"pages:", "layout: [[1, 2], [2]]\npages:", "control 2 is there twice"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if !strings.Contains(minimal, tc.old) {
@@ -68,6 +74,39 @@ func TestProblemsAreReported(t *testing.T) {
 				t.Errorf("error = %v, want it to mention %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestTargetName(t *testing.T) {
+	cfg, err := Parse([]byte(strings.Replace(minimal, "pages:", `  daw: {type: osc, app: reaper, send: "127.0.0.1:8001", listen: ":9001"}
+  td: {name: TouchDesigner, type: osc, send: "127.0.0.1:7000", listen: ":7001"}
+default_target: reaper
+pages:`, 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for target, want := range map[string]string{"reaper": "reaper", "daw": "REAPER", "td": "TouchDesigner"} {
+		if got := cfg.TargetName(target); got != want {
+			t.Errorf("TargetName(%q) = %q, want %q", target, got, want)
+		}
+	}
+}
+
+func TestReportedAndLevels(t *testing.T) {
+	cfg, err := Parse([]byte(strings.Replace(minimal, "title: Play",
+		"title_from: /name, meter: {from: /vu}, led: {level: /peak, yellow: 0.5}", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctl := cfg.Pages[0].Controls[1]
+	if got := strings.Join(ctl.Reported(), " "); got != "/name /peak /vu" {
+		t.Errorf("Reported = %q", got)
+	}
+	if got := strings.Join(ctl.Levels(), " "); got != "/vu /peak" {
+		t.Errorf("Levels = %q", got)
+	}
+	if yellow, red := ctl.LED.Thresholds(); yellow != 0.5 || red != DefaultRed {
+		t.Errorf("Thresholds = %v, %v", yellow, red)
 	}
 }
 

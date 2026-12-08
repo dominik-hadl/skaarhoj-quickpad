@@ -472,6 +472,10 @@ func ledState(id uint32, led LED) *rwp.InboundMessage {
 const (
 	maxLine  = 24
 	maxTitle = 16
+	// What is left of the 63 characters for the three texts together, and
+	// how much of that the numbers of a meter take.
+	maxTexts   = 50
+	meterChars = 14
 )
 
 func textState(id uint32, text Text) *rwp.InboundMessage {
@@ -487,9 +491,30 @@ func textState(id uint32, text Text) *rwp.InboundMessage {
 	if t.Textline2 != "" {
 		t.PairMode = rwp.HWCText_PairModeE(1)
 	}
+	budget := maxTexts
+	if m := text.Meter; m.Show {
+		// The "strength" scale of the protocol: a bar along the bottom edge,
+		// filled up to the value, which formatting 7 keeps from being printed
+		// as a number. A panel wants both limit markers set; one that is at
+		// the end of the range is not drawn.
+		budget -= meterChars
+		level := min(max(m.Level, 0), MeterFull)
+		mark := MeterFull
+		if m.Mark > 0 && m.Mark < MeterFull {
+			mark = m.Mark
+		}
+		t.IntegerValue = int32(level)
+		t.Scale = &rwp.HWCText_ScaleM{
+			ScaleType: rwp.HWCText_ScaleM_ST_STRENGTH,
+			RangeLow:  0,
+			RangeHigh: MeterFull,
+			LimitLow:  0,
+			LimitHigh: int32(mark),
+		}
+	}
 	// Keep the ASCII form within its 63 characters by trimming the longest
 	// field first.
-	for len(t.Title)+len(t.Textline1)+len(t.Textline2) > 50 {
+	for len(t.Title)+len(t.Textline1)+len(t.Textline2) > budget {
 		longest := &t.Textline1
 		if len(t.Textline2) > len(*longest) {
 			longest = &t.Textline2

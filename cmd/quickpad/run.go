@@ -6,11 +6,15 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
+	"sync"
 
 	"github.com/dominik-hadl/skaarhoj-quickpad/internal/config"
+	"github.com/dominik-hadl/skaarhoj-quickpad/internal/direct"
 	"github.com/dominik-hadl/skaarhoj-quickpad/internal/discover"
 	"github.com/dominik-hadl/skaarhoj-quickpad/internal/service"
 )
@@ -39,6 +43,8 @@ func run(ctx context.Context, args []string) error {
 	file := fs.String("config", "", "configuration `file`")
 	verbose := fs.Bool("verbose", false, "log every panel event, command and reported value")
 	noSetup := fs.Bool("no-setup", false, "do not check whether REAPER is set up")
+	cable := fs.Bool("direct", false, "give the panel its address: for a panel on a cable to this computer, without a router")
+	devices := fs.String("device", "", "with -direct: hardware `addresses` of devices that get an address too, with commas between them")
 	fs.Parse(args)
 	if fs.NArg() > 1 {
 		return fmt.Errorf("run takes at most one panel address")
@@ -62,17 +68,93 @@ func run(ctx context.Context, args []string) error {
 	if *verbose {
 		level = slog.LevelDebug
 	}
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+	var giver *direct.Service
+	if *cable {
+		fmt.Println("Giving the panel its address wherever this computer has a network without a router.")
+		file := ""
+		if dir, err := os.UserCacheDir(); err == nil {
+			file = filepath.Join(dir, "quickpad", directFile)
+		}
+		giver = direct.New(logger, file)
+		for _, mac := range strings.FieldsFunc(*devices, func(r rune) bool { return r == ',' || r == ' ' }) {
+			hw, err := net.ParseMAC(mac)
+			if err != nil {
+				return fmt.Errorf("-device: %w", err)
+			}
+			giver.Choose(hw.String(), true)
+		}
+		var mu sync.Mutex
+		var before direct.State
+		giver.OnChange = func() {
+			mu.Lock()
+			defer mu.Unlock()
+			now := giver.State()
+			for _, line := range directNews(before, now) {
+				fmt.Println(line)
+			}
+			before = now
+		}
+		go giver.Run(ctx)
+	} else if *devices != "" {
+		return errors.New("-device only goes with -direct")
+	}
 	var last service.State
 	return service.Run(ctx, service.Options{
 		ConfigFiles: files,
 		Panel:       fs.Arg(0),
-		Logger:      slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})),
+		Cable:       giver,
+		Logger:      logger,
 		OnState: func(s service.State) {
 			report(last, s)
 			last = s
 		},
 	})
 }
+
+// directNews says what changed about giving out addresses.
+func directNews(old, s direct.State) []string {
+	var out []string
+	if s.Problem != "" && s.Problem != old.Problem {
+		out = append(out, "Cannot give the panel an address: "+s.Problem)
+	}
+	if links := strings.Join(s.Links, ", "); links != strings.Join(old.Links, ", ") {
+		if links == "" {
+			out = append(out, "No network without a router any more.")
+		} else {
+			out = append(out, "No router on "+links+": giving out addresses there.")
+		}
+	}
+	had := map[string]direct.Device{}
+	for _, d := range old.Devices {
+		had[d.MAC] = d
+	}
+	for _, d := range s.Devices {
+		was, known := had[d.MAC]
+		switch {
+		case d.IP != nil && !d.IP.Equal(was.IP):
+			out = append(out, fmt.Sprintf("%s has the address %s on %s.", deviceName(d), d.IP, d.Link.Name))
+		case d.IP == nil && d.Asking && !d.Allowed && !(known && was.Asking):
+			out = append(out, fmt.Sprintf("%s asks for an address and gets none: it is not known as a panel. If it is one, start again with -device %s", deviceName(d), d.MAC))
+		}
+	}
+	return out
+}
+
+// deviceName is what to call a device that asked for an address.
+func deviceName(d direct.Device) string {
+	name := "The device " + d.MAC
+	if d.Panel {
+		name = "The panel " + d.MAC
+	}
+	if d.Name != "" {
+		name += " (" + d.Name + ")"
+	}
+	return name
+}
+
+// directFile is where the devices that asked for an address are remembered.
+const directFile = "direct-cable-devices.json"
 
 // report prints what changed between two states of the service.
 func report(old, s service.State) {

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/dominik-hadl/skaarhoj-quickpad/internal/config"
+	"github.com/dominik-hadl/skaarhoj-quickpad/internal/direct"
 	"github.com/dominik-hadl/skaarhoj-quickpad/internal/discover"
 	"github.com/dominik-hadl/skaarhoj-quickpad/internal/engine"
 	"github.com/dominik-hadl/skaarhoj-quickpad/internal/panel"
@@ -34,6 +35,8 @@ const (
 	// A panel that was found by looking for it, and has been gone for this
 	// long, is looked for again: its address may have changed.
 	lostAfter = 20 * time.Second
+	// How long a panel on a cable to this computer may take to answer.
+	cableTimeout = 2 * time.Second
 )
 
 // BuiltIn is how State.Config names the built-in configuration.
@@ -69,6 +72,9 @@ type State struct {
 	Reporting bool
 	// Page is the name of the page the panel shows.
 	Page string
+	// Cable is the adapter of this computer that the panel is on, if it has
+	// its address from this program.
+	Cable string
 }
 
 // Options say what to run.
@@ -77,7 +83,11 @@ type Options struct {
 	// that exists is used, and the built-in configuration if none does.
 	ConfigFiles []string
 	// Panel replaces the panel address of the configuration.
-	Panel  string
+	Panel string
+	// Cable, if set, gives a panel that is on a cable straight to this
+	// computer, or on a switch with it, its address: see package direct. The
+	// caller runs it; here the panel is looked for among its devices.
+	Cable  *direct.Service
 	Logger *slog.Logger
 	// OnState, if set, is called whenever the state changes. Calls do not
 	// overlap. It must not block.
@@ -109,8 +119,19 @@ type service struct {
 	opts Options
 	log  *slog.Logger
 
+	// direct gives the panel its address, if there is such a thing.
+	direct *direct.Service
+
 	mu    sync.Mutex
 	state State
+}
+
+// place is where a panel is.
+type place struct {
+	addr string
+	// cable is the device that the panel is, if it has its address from
+	// this program.
+	cable *direct.Device
 }
 
 func (s *service) snapshot() State {
@@ -178,26 +199,53 @@ func Run(ctx context.Context, opts Options) error {
 	if fixed == "auto" {
 		fixed = ""
 	}
+	if fixed == "" {
+		s.direct = opts.Cable
+	}
 	for ctx.Err() == nil {
-		addr := fixed
-		if addr == "" {
-			if addr = s.search(ctx); addr == "" {
+		at := place{addr: fixed}
+		if fixed == "" {
+			if at = s.search(ctx); at.addr == "" {
 				break
 			}
 		}
-		s.session(ctx, cfg, targets, PanelAddr(addr), fixed == "")
+		at.addr = PanelAddr(at.addr)
+		s.session(ctx, cfg, targets, at, fixed == "")
 	}
 	return nil
 }
 
+// onCable looks for a panel among the devices that have their address from
+// this program.
+func (s *service) onCable(ctx context.Context) (place, discover.Panel, bool) {
+	if s.direct == nil {
+		return place{}, discover.Panel{}, false
+	}
+	for _, device := range s.direct.State().Devices {
+		if device.IP == nil {
+			continue
+		}
+		addr := PanelAddr(device.IP.String())
+		if p, ok := discover.ProbeVia(ctx, device.Link.Dialer(cableTimeout), addr); ok {
+			return place{addr: addr, cable: &device}, p, true
+		}
+	}
+	return place{}, discover.Panel{}, false
+}
+
 // search looks for a panel on the local network until there is one. It
 // returns "" when ctx ends first.
-func (s *service) search(ctx context.Context) string {
+func (s *service) search(ctx context.Context) place {
 	s.update(func(st *State) { *st = State{Config: st.Config, Phase: Searching} })
 	for {
+		if at, p, ok := s.onCable(ctx); ok {
+			s.update(func(st *State) { st.Panel, st.Cable = at.addr, at.cable.Link.Name })
+			s.log.Info("panel found on a cable to this computer", "panel", p.String(), "adapter", at.cable.Link.Name)
+			return at
+		}
 		found, err := discover.Find(ctx)
 		if ctx.Err() != nil {
-			return ""
+			return place{}
 		}
 		blocked := errors.Is(err, discover.ErrBlocked)
 		if err != nil && (!blocked || !s.snapshot().Blocked) {
@@ -206,12 +254,12 @@ func (s *service) search(ctx context.Context) string {
 		if len(found) > 0 {
 			s.update(func(st *State) { st.Panel, st.Others = found[0].Addr, found[1:] })
 			s.log.Info("panel found", "panel", found[0].String())
-			return found[0].Addr
+			return place{addr: found[0].Addr}
 		}
 		s.update(func(st *State) { st.Searched, st.Blocked = st.Searched+1, blocked })
 		select {
 		case <-ctx.Done():
-			return ""
+			return place{}
 		case <-time.After(searchPause):
 		}
 	}
@@ -219,14 +267,34 @@ func (s *service) search(ctx context.Context) string {
 
 // session runs the engine on the panel at addr until ctx ends or, if the
 // address was found by looking for it, the panel has been gone for a while.
-func (s *service) session(ctx context.Context, cfg *config.Config, targets map[string]target.Target, addr string, found bool) {
+func (s *service) session(ctx context.Context, cfg *config.Config, targets map[string]target.Target, at place, found bool) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	addr := at.addr
 	s.update(func(st *State) { st.Phase, st.Panel = Connecting, addr })
 
 	ioCtx, stopIO := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	p := panel.New(addr, s.log)
+	connectTo := addr
+	if at.cable != nil {
+		// The connection has to go out of the adapter that the panel is on,
+		// which the panel library cannot ask for.
+		dialer := at.cable.Link.Dialer(cableTimeout)
+		local, err := direct.Relay(ioCtx, func(ctx context.Context) (net.Conn, error) {
+			return dialer.DialContext(ctx, "tcp4", addr)
+		}, s.log)
+		if err != nil {
+			s.log.Error("cannot connect to the panel on the cable", "err", err)
+			stopIO()
+			select {
+			case <-ctx.Done():
+			case <-time.After(searchPause):
+			}
+			return
+		}
+		connectTo = local
+	}
+	p := panel.New(connectTo, s.log)
 	go func() { p.Run(ioCtx); close(done) }()
 	// The panel outlives the engine for a moment, so that the engine can
 	// blank it on the way out.

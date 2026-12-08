@@ -139,6 +139,41 @@ func TestPanel(t *testing.T) {
 		}
 	})
 
+	t.Run("draws a meter as a scale", func(t *testing.T) {
+		for _, tc := range []struct {
+			text panel.Text
+			want string
+		}{
+			{panel.Text{Title: "Push: arm", Line1: "Vocals", Meter: panel.Meter{Show: true, Level: 20, Mark: 26}},
+				"HWCt#6=20|7||Push: arm||Vocals||||1|0|32|0|26"},
+			// No marker, and a level beyond the end of the bar.
+			{panel.Text{Line1: "Vocals", Meter: panel.Meter{Show: true, Level: 99}},
+				"HWCt#6=32|7||||Vocals||||1|0|32|0|32"},
+			// An empty meter is still drawn.
+			{panel.Text{Title: "Level", Label: true, Meter: panel.Meter{Show: true, Mark: 26}},
+				"HWCt#6=0|7||Level|1|||||1|0|32|0|26"},
+		} {
+			fake.Reset()
+			p.SetText(6, tc.text)
+			if !fake.WaitFor(timeout, tc.want) {
+				t.Errorf("received %q, want %q", fake.Received(), tc.want)
+			}
+		}
+
+		// The numbers of the meter leave less room for the texts.
+		fake.Reset()
+		long := "abcdefghijklmnopqrstuvwxyz0123456789"
+		p.SetText(6, panel.Text{Title: long, Line1: long, Line2: long, Meter: panel.Meter{Show: true, Level: 32, Mark: 31}})
+		deadline := time.Now().Add(timeout)
+		for len(fake.Received()) == 0 && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		got := fake.Received()
+		if len(got) != 1 || len(got[0])-len("HWCt#6=") > 63 || len(got[0])-len("HWCt#6=") < 58 {
+			t.Errorf("a long text with a meter should fill the 63 characters and no more: %q", got)
+		}
+	})
+
 	t.Run("holds feedback back while the panel is busy", func(t *testing.T) {
 		fake.Reset()
 		fake.Send("BSY")

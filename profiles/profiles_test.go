@@ -25,11 +25,8 @@ func TestReaperPatternFileCoversTheProfile(t *testing.T) {
 	}
 	note := func(controls map[uint32]config.Control) {
 		for _, ctl := range controls {
-			for _, a := range []string{ctl.TitleFrom, ctl.TextFrom, ctl.Text2From} {
+			for _, a := range ctl.Reported() {
 				addresses[a] = true
-			}
-			if ctl.LED != nil {
-				addresses[ctl.LED.When] = true
 			}
 			if ctl.Turn != nil {
 				addresses[ctl.Turn.Adjust] = true

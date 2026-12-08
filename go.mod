@@ -5,7 +5,9 @@ go 1.27
 require (
 	github.com/SKAARHOJ/rawpanel-lib v1.9.1
 	github.com/ebitengine/purego v0.11.3
+	go.bug.st/serial v1.8.0
 	go.yaml.in/yaml/v3 v3.0.5
+	golang.org/x/sys v0.49.0
 )
 
 require (
@@ -18,6 +20,5 @@ require (
 	github.com/subchen/go-xmldom v1.1.2 // indirect
 	go.uber.org/atomic v1.12.0 // indirect
 	golang.org/x/exp v0.0.0-20261014143641-f0251eb4aa3e // indirect
-	golang.org/x/sys v0.49.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 )

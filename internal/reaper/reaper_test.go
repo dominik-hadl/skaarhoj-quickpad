@@ -102,6 +102,9 @@ func TestInstall(t *testing.T) {
 	if ok, err := Installed(dir, device, pattern); ok || err != nil {
 		t.Fatalf("Installed before Install = %v, %v", ok, err)
 	}
+	if status, _ := Check(dir, device, pattern); status != NotSetUp {
+		t.Errorf("Check before Install = %v, want NotSetUp", status)
+	}
 
 	done, err := Install(dir, device, pattern)
 	if err != nil {
@@ -128,8 +131,21 @@ func TestInstall(t *testing.T) {
 	if done, err := Install(dir, device, pattern); err != nil || len(done) != 0 {
 		t.Errorf("second Install = %q, %v", done, err)
 	}
+	if status, _ := Check(dir, device, pattern); status != SetUp {
+		t.Errorf("Check after Install = %v, want SetUp", status)
+	}
 	if ok, _ := Installed(dir, device, []byte("STOP t/stop\n")); ok {
 		t.Error("Installed with another pattern file = true")
+	}
+	// A newer version of the program brings another pattern file, or the
+	// ports were changed: that is an update, not a first setup.
+	if status, _ := Check(dir, device, []byte("STOP t/stop\n")); status != Outdated {
+		t.Errorf("Check with another pattern file = %v, want Outdated", status)
+	}
+	moved := device
+	moved.SendPort++
+	if status, _ := Check(dir, moved, pattern); status != Outdated {
+		t.Errorf("Check with another port = %v, want Outdated", status)
 	}
 	if done, err := Install(dir, device, []byte("STOP t/stop\n")); err != nil || len(done) != 1 {
 		t.Errorf("Install of a new pattern file = %q, %v", done, err)

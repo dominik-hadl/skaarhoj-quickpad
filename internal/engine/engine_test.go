@@ -55,6 +55,10 @@ pages:
         text: FOUR
         press: {send: /any}
         left: {send: /left}
+      10:
+        text: LEVEL
+        meter: {from: /vu, mark: 0.75}
+        led: {level: /vu, idle: "off"}
   - name: edit
     controls:
       8:
@@ -133,6 +137,7 @@ func startWith(t *testing.T, lateAfter time.Duration) *harness {
 	e := New(cfg, h.surface, map[string]target.Target{"app": h.app}, nil)
 	e.HoldAfter = 150 * time.Millisecond
 	e.lateAfter = lateAfter
+	e.meterEvery = 20 * time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { e.Run(ctx); close(done) }()
@@ -389,4 +394,94 @@ func TestPages(t *testing.T) {
 	h.press(7, panel.EdgeEncoder)
 	h.release(7, panel.EdgeEncoder)
 	h.eventually("wrapped around to the first page", func() bool { return h.surface.text(9).Line1 == "FOUR" })
+}
+
+func TestDisplaysSayThatTheyWaitForTheApplication(t *testing.T) {
+	h := start(t)
+	// Only displays that show reported values say it: the others are right
+	// as they are, and their controls work.
+	h.eventually("waiting", func() bool {
+		return h.surface.text(8) == panel.Text{Label: true, Line1: "Waiting for", Line2: "app"} &&
+			h.surface.text(1) == panel.Text{Title: "Play", Label: true, Line1: "PLAY"} &&
+			h.surface.text(10) == panel.Text{Label: true, Line1: "LEVEL"}
+	})
+	h.press(1, panel.EdgeNone)
+	h.sent("/play")
+	h.release(1, panel.EdgeNone)
+
+	// Anything the application says ends the wait, also what is not shown.
+	h.app.report("/something/else", 1.0)
+	h.eventually("values, though still empty", func() bool {
+		return h.surface.text(8) == panel.Text{} &&
+			h.surface.text(10) == panel.Text{Label: true, Line1: "LEVEL", Meter: panel.Meter{Show: true, Mark: 24}}
+	})
+
+	// A fixed title stays while waiting.
+	h = start(t)
+	h.press(7, panel.EdgeEncoder)
+	h.release(7, panel.EdgeEncoder)
+	h.eventually("second page", func() bool { return h.surface.text(8).Title == "Tempo" })
+	if got := h.surface.text(8); got != (panel.Text{Title: "Tempo", Label: true}) {
+		t.Errorf("a display without reported values = %+v", got)
+	}
+}
+
+func TestMeterAndLevelLED(t *testing.T) {
+	h := start(t)
+	for _, tc := range []struct {
+		level float64
+		meter int
+		led   panel.LED
+	}{
+		{0.5, 16, panel.LED{Brightness: panel.On, Color: panel.Green}},
+		{0.8, 26, panel.LED{Brightness: panel.On, Color: panel.Yellow}},
+		{0.95, 30, panel.LED{Brightness: panel.On, Color: panel.Red}},
+		{1.5, 32, panel.LED{Brightness: panel.On, Color: panel.Red}}, // more than full
+		{0.0, 0, panel.LED{Color: panel.Green}},
+	} {
+		h.app.report("/vu", tc.level)
+		want := panel.Text{Label: true, Line1: "LEVEL", Meter: panel.Meter{Show: true, Level: tc.meter, Mark: 24}}
+		h.eventually("the level", func() bool { return h.surface.text(10) == want && h.surface.led(10) == tc.led })
+	}
+}
+
+// A level changes far more often than the panel can show. It gets the
+// highest of each interval, at the end of the interval and not before.
+func TestLevelsAreShownOncePerInterval(t *testing.T) {
+	cfg, err := config.Parse([]byte(testConfig))
+	if err != nil {
+		t.Fatal(err)
+	}
+	surface := &fakeSurface{leds: map[uint32]panel.LED{}, texts: map[uint32]panel.Text{}}
+	e := New(cfg, surface, nil, nil)
+	report := func(v float64) {
+		e.handleFeedback(feedback{"app", target.Message{Address: "/vu", Args: []any{v}}})
+	}
+	shown := func() int {
+		e.render()
+		return surface.text(10).Meter.Level
+	}
+
+	report(0.9)
+	report(0.1)
+	e.render()
+	report(0.2)
+	if e.dirty {
+		t.Error("a level asked for the panel to be updated right away")
+	}
+	if got := shown(); got != 0 {
+		t.Errorf("level before the interval is over = %d, want 0", got)
+	}
+	for i, want := range []int{29, 6} { // the peak, then what it fell to
+		if !e.stepLevels() {
+			t.Errorf("interval %d: no change", i)
+		}
+		if got := shown(); got != want {
+			t.Errorf("interval %d: level = %d, want %d", i, got, want)
+		}
+	}
+	report(0.2)
+	if e.stepLevels() {
+		t.Error("a level that stays where it is changed something")
+	}
 }

@@ -31,10 +31,18 @@ type Config struct {
 	// Pages are sets of controls to switch between. The first is shown at
 	// start.
 	Pages []Page `yaml:"pages"`
+	// Layout says where the controls sit on the panel: one list of control
+	// numbers per row, from the top. Only the overview of the controls
+	// ("quickpad controls") uses it, to draw them as they sit on the panel.
+	Layout [][]uint32 `yaml:"layout"`
 }
 
 // Target is one application.
 type Target struct {
+	// Name is what to call the application on the panel, which says that it
+	// is waiting for it until it reports. Without it, the name of the target
+	// is used ("REAPER" for app: reaper).
+	Name string `yaml:"name"`
 	// Type is the kind of connection. Only "osc" exists so far.
 	Type string `yaml:"type"`
 	// App names the application, when it is one that "quickpad setup" can
@@ -65,6 +73,10 @@ type Page struct {
 type Control struct {
 	// Target is the application this control talks to.
 	Target string `yaml:"target"`
+	// Help says in a few words what the display of the control shows, for
+	// the overview of the controls ("quickpad controls"). The actions, the
+	// LED and the meter each have a help of their own.
+	Help string `yaml:"help"`
 
 	// Title, Text and Text2 are fixed display texts. The _from variants
 	// show a value the application reports under that address instead.
@@ -74,6 +86,9 @@ type Control struct {
 	TextFrom  string `yaml:"text_from"`
 	Text2     string `yaml:"text2"`
 	Text2From string `yaml:"text2_from"`
+
+	// Meter draws a level as a bar along the bottom of the display.
+	Meter *Meter `yaml:"meter"`
 
 	LED *LED `yaml:"led"`
 
@@ -108,6 +123,50 @@ type LED struct {
 	Idle string `yaml:"idle"`
 	// Blink makes the lit LED blink: 1 is fastest, 8 slowest.
 	Blink uint8 `yaml:"blink"`
+
+	// Level is the address of a level from 0 to 1 that the application
+	// reports, such as that of a meter. It takes the place of Color and
+	// When: the LED is lit green while there is a level, yellow from the
+	// level Yellow on (default 0.75) and red from the level Red on (default
+	// 0.9).
+	Level  string  `yaml:"level"`
+	Yellow float64 `yaml:"yellow"`
+	Red    float64 `yaml:"red"`
+
+	// Help says when the LED is lit ("recording"), or which level it shows,
+	// for the overview of the controls.
+	Help string `yaml:"help"`
+}
+
+// Defaults of an LED that shows a level.
+const (
+	DefaultYellow = 0.75
+	DefaultRed    = 0.9
+)
+
+// Thresholds returns the levels from which an LED that shows a level is
+// yellow and red.
+func (l *LED) Thresholds() (yellow, red float64) {
+	yellow, red = l.Yellow, l.Red
+	if yellow == 0 {
+		yellow = DefaultYellow
+	}
+	if red == 0 {
+		red = DefaultRed
+	}
+	return yellow, red
+}
+
+// Meter is a level shown as a bar on a display.
+type Meter struct {
+	// From is the address of a level from 0 to 1 that the application
+	// reports.
+	From string `yaml:"from"`
+	// Mark puts a marker on the bar at this level, for example where the
+	// level becomes too high. Without it there is none.
+	Mark float64 `yaml:"mark"`
+	// Help says what the bar shows, for the overview of the controls.
+	Help string `yaml:"help"`
 }
 
 // Action is what a press, hold or release does: send a command, flip a
@@ -121,6 +180,9 @@ type Action struct {
 	Toggle string `yaml:"toggle"`
 	// Page is the name of the page to switch to, or "next" or "previous".
 	Page string `yaml:"page"`
+	// Help says in a few words what the action does ("previous marker"),
+	// for the overview of the controls.
+	Help string `yaml:"help"`
 }
 
 // Turn is what turning an encoder does: either adjust a value the
@@ -138,6 +200,10 @@ type Turn struct {
 	// CW and CCW run once per step clockwise and counter-clockwise.
 	CW  *Action `yaml:"cw"`
 	CCW *Action `yaml:"ccw"`
+
+	// Help says in a few words what turning does ("volume of the track"),
+	// for the overview of the controls.
+	Help string `yaml:"help"`
 }
 
 // Colors are the LED colour names a configuration may use.
@@ -201,6 +267,51 @@ func (c *Config) TargetOf(ctl Control) string {
 		return ctl.Target
 	}
 	return c.DefaultTarget
+}
+
+// TargetName returns what to call a target on the panel: its name if it has
+// one, or else the name it has in the configuration.
+func (c *Config) TargetName(target string) string {
+	t := c.Targets[target]
+	switch {
+	case t.Name != "":
+		return t.Name
+	case t.App == "reaper":
+		return "REAPER"
+	}
+	return target
+}
+
+// Reported returns the addresses of the values a control shows: in its
+// texts, with its LED and as a meter.
+func (ctl Control) Reported() []string {
+	all := []string{ctl.TitleFrom, ctl.TextFrom, ctl.Text2From}
+	if ctl.LED != nil {
+		all = append(all, ctl.LED.When, ctl.LED.Level)
+	}
+	if ctl.Meter != nil {
+		all = append(all, ctl.Meter.From)
+	}
+	var out []string
+	for _, address := range all {
+		if address != "" {
+			out = append(out, address)
+		}
+	}
+	return out
+}
+
+// Levels returns the addresses of the values a control shows as a level,
+// which change many times a second: its meter and an LED that shows a level.
+func (ctl Control) Levels() []string {
+	var out []string
+	if ctl.Meter != nil && ctl.Meter.From != "" {
+		out = append(out, ctl.Meter.From)
+	}
+	if ctl.LED != nil && ctl.LED.Level != "" {
+		out = append(out, ctl.LED.Level)
+	}
+	return out
 }
 
 // PageIndex returns the position of the page with the given name, or -1.
@@ -278,6 +389,19 @@ func (c *Config) check() error {
 		checkControls("pages."+p.Name, p.Controls)
 	}
 
+	placed := map[uint32]bool{}
+	for i, row := range c.Layout {
+		if len(row) == 0 {
+			bad("layout[%d]: a row needs at least one control", i)
+		}
+		for _, id := range row {
+			if placed[id] {
+				bad("layout[%d]: control %d is there twice", i, id)
+			}
+			placed[id] = true
+		}
+	}
+
 	if len(problems) > 0 {
 		sort.Strings(problems)
 		return errors.New(strings.Join(problems, "\n"))
@@ -306,9 +430,35 @@ func (c *Config) checkControl(where string, ctl Control, bad func(string, ...any
 			bad("%s.%s_from: %q must start with /", where, field, pair[1])
 		}
 	}
+	if m := ctl.Meter; m != nil {
+		switch {
+		case m.From == "":
+			bad("%s.meter: needs from, the address of the level to show", where)
+		case !strings.HasPrefix(m.From, "/"):
+			bad("%s.meter.from: %q must start with /", where, m.From)
+		}
+		if m.Mark < 0 || m.Mark > 1 {
+			bad("%s.meter.mark: %v is not a level, use 0 to 1", where, m.Mark)
+		}
+	}
 	if led := ctl.LED; led != nil {
-		if _, ok := Colors[led.Color]; !ok {
-			bad("%s.led.color: %q is not known, use one of %s", where, led.Color, colorNames())
+		switch {
+		case led.Level != "":
+			if led.Color != "" || led.When != "" || led.Blink != 0 {
+				bad("%s.led: level cannot be combined with color, when and blink", where)
+			}
+			if !strings.HasPrefix(led.Level, "/") {
+				bad("%s.led.level: %q must start with /", where, led.Level)
+			}
+			if yellow, red := led.Thresholds(); yellow < 0 || red > 1 || yellow >= red {
+				bad("%s.led: yellow and red must be levels from 0 to 1, yellow below red", where)
+			}
+		case led.Yellow != 0 || led.Red != 0:
+			bad("%s.led: yellow and red only go with level", where)
+		default:
+			if _, ok := Colors[led.Color]; !ok {
+				bad("%s.led.color: %q is not known, use one of %s", where, led.Color, colorNames())
+			}
 		}
 		if led.When != "" && !strings.HasPrefix(led.When, "/") {
 			bad("%s.led.when: %q must start with /", where, led.When)

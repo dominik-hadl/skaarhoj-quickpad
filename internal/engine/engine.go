@@ -28,7 +28,16 @@ const (
 	// An application that first reports later than this after the start was
 	// started after us, and has missed the start messages.
 	defaultLateAfter = 3 * time.Second
+	// A level, such as that of a meter, changes all the time while there is
+	// sound: REAPER reports one 15 times a second. The panel is slow, so it
+	// only gets the highest level of each such interval, which also keeps a
+	// short peak visible.
+	defaultMeterEvery = 250 * time.Millisecond
 )
+
+// What a display says in place of the values of an application that has
+// not reported anything yet, above the name of the application.
+const waitingFor = "Waiting for"
 
 // Surface is the part of a panel the engine uses.
 type Surface interface {
@@ -49,6 +58,7 @@ type Engine struct {
 	state          State
 	panelConnected bool
 	lateAfter      time.Duration
+	meterEvery     time.Duration
 	started        time.Time
 	cfg            *config.Config
 	surface        Surface
@@ -56,11 +66,12 @@ type Engine struct {
 	log            *slog.Logger
 
 	page    int
-	ids     []uint32          // every control the configuration mentions
-	watched map[valueKey]bool // values the configuration shows or changes
-	values  map[valueKey]any  // their last reported value: float64 or string
-	pressed map[uint32]int    // number of edges held down, per control
-	held    map[heldKey]*hold // what is being held down
+	ids     []uint32            // every control the configuration mentions
+	watched map[valueKey]bool   // values the configuration shows or changes
+	values  map[valueKey]any    // their last reported value: float64 or string
+	levels  map[valueKey]*level // those of them that are shown as a level
+	pressed map[uint32]int      // number of edges held down, per control
+	held    map[heldKey]*hold   // what is being held down
 	holds   chan holdDue
 	holdSeq int
 	dirty   bool
@@ -99,6 +110,13 @@ type holdDue struct {
 	seq int
 }
 
+// level is a value that is shown as a level: by a meter, or by an LED.
+type level struct {
+	now   float64 // as last reported
+	peak  float64 // the highest since the panel was last given one
+	shown float64 // what the panel shows
+}
+
 type feedback struct {
 	target string
 	msg    target.Message
@@ -111,18 +129,20 @@ func New(cfg *config.Config, surface Surface, targets map[string]target.Target, 
 		logger = slog.New(slog.DiscardHandler)
 	}
 	e := &Engine{
-		HoldAfter: defaultHoldAfter,
-		lateAfter: defaultLateAfter,
-		cfg:       cfg,
-		surface:   surface,
-		targets:   targets,
-		log:       logger,
-		watched:   map[valueKey]bool{},
-		values:    map[valueKey]any{},
-		pressed:   map[uint32]int{},
-		held:      map[heldKey]*hold{},
-		holds:     make(chan holdDue, 16),
-		heard:     map[string]bool{},
+		HoldAfter:  defaultHoldAfter,
+		lateAfter:  defaultLateAfter,
+		meterEvery: defaultMeterEvery,
+		cfg:        cfg,
+		surface:    surface,
+		targets:    targets,
+		log:        logger,
+		watched:    map[valueKey]bool{},
+		values:     map[valueKey]any{},
+		levels:     map[valueKey]*level{},
+		pressed:    map[uint32]int{},
+		held:       map[heldKey]*hold{},
+		holds:      make(chan holdDue, 16),
+		heard:      map[string]bool{},
 	}
 	seen := map[uint32]bool{}
 	note := func(controls map[uint32]config.Control) {
@@ -131,10 +151,7 @@ func New(cfg *config.Config, surface Surface, targets map[string]target.Target, 
 				seen[id] = true
 				e.ids = append(e.ids, id)
 			}
-			addresses := []string{ctl.TitleFrom, ctl.TextFrom, ctl.Text2From}
-			if ctl.LED != nil {
-				addresses = append(addresses, ctl.LED.When)
-			}
+			addresses := ctl.Reported()
 			if ctl.Turn != nil {
 				addresses = append(addresses, ctl.Turn.Adjust)
 			}
@@ -145,6 +162,9 @@ func New(cfg *config.Config, surface Surface, targets map[string]target.Target, 
 				if address != "" {
 					e.watched[valueKey{cfg.TargetOf(ctl), address}] = true
 				}
+			}
+			for _, address := range ctl.Levels() {
+				e.levels[valueKey{cfg.TargetOf(ctl), address}] = &level{}
 			}
 		}
 	}
@@ -179,6 +199,8 @@ func (e *Engine) Run(ctx context.Context) {
 
 	render := time.NewTicker(renderInterval)
 	defer render.Stop()
+	meter := time.NewTicker(e.meterEvery)
+	defer meter.Stop()
 
 	e.started = time.Now()
 	for name := range e.cfg.Targets {
@@ -209,6 +231,10 @@ func (e *Engine) Run(ctx context.Context) {
 			e.handleFeedback(f)
 		case <-render.C:
 			if e.dirty {
+				e.render()
+			}
+		case <-meter.C:
+			if e.stepLevels() {
 				e.render()
 			}
 		}
@@ -404,6 +430,7 @@ func (e *Engine) turn(targetName string, t *config.Turn, steps int) {
 func (e *Engine) handleFeedback(f feedback) {
 	if !e.heard[f.target] {
 		e.heard[f.target] = true
+		e.dirty = true // the displays no longer say that they wait for it
 		e.log.Info("application is reporting", "target", f.target)
 		if time.Since(e.started) > e.lateAfter {
 			e.sendStart(f.target)
@@ -418,10 +445,31 @@ func (e *Engine) handleFeedback(f feedback) {
 	if len(f.msg.Args) > 0 {
 		value = f.msg.Args[0]
 	}
+	if l := e.levels[key]; l != nil {
+		// Not shown before its time: see stepLevels.
+		v, _ := value.(float64)
+		l.now = math.Min(math.Max(v, 0), 1)
+		l.peak = math.Max(l.peak, l.now)
+		e.values[key] = value
+		return
+	}
 	if e.values[key] != value {
 		e.values[key] = value
 		e.dirty = true
 	}
+}
+
+// stepLevels moves every level on to the highest that was reported since
+// the last time, and says whether that changed any.
+func (e *Engine) stepLevels() bool {
+	changed := false
+	for _, l := range e.levels {
+		if l.shown != l.peak {
+			l.shown, changed = l.peak, true
+		}
+		l.peak = l.now
+	}
+	return changed
 }
 
 // render shows the current state on every control the configuration uses.
@@ -437,6 +485,17 @@ func (e *Engine) render() {
 		}
 		name := e.cfg.TargetOf(ctl)
 		e.surface.SetLED(id, e.led(name, ctl.LED, e.pressed[id] > 0))
+		if !e.heard[name] && (ctl.TitleFrom != "" || ctl.TextFrom != "" || ctl.Text2From != "") {
+			// Its values are not known, and would not be for as long as the
+			// application is not there. Say so, instead of showing nothing.
+			e.surface.SetText(id, panel.Text{
+				Title: e.text(name, ctl.Title, ""),
+				Label: true,
+				Line1: waitingFor,
+				Line2: e.cfg.TargetName(name),
+			})
+			continue
+		}
 		e.surface.SetText(id, panel.Text{
 			Title: e.text(name, ctl.Title, ctl.TitleFrom),
 			// A solid title bar marks a value that is being shown, a thin
@@ -444,7 +503,20 @@ func (e *Engine) render() {
 			Label: ctl.TextFrom == "" && ctl.Text2From == "",
 			Line1: e.text(name, ctl.Text, ctl.TextFrom),
 			Line2: e.text(name, ctl.Text2, ctl.Text2From),
+			Meter: e.meter(name, ctl.Meter),
 		})
+	}
+}
+
+func (e *Engine) meter(targetName string, m *config.Meter) panel.Meter {
+	if m == nil || !e.heard[targetName] {
+		return panel.Meter{}
+	}
+	steps := func(v float64) int { return int(math.Round(v * panel.MeterFull)) }
+	return panel.Meter{
+		Show:  true,
+		Level: steps(e.levels[valueKey{targetName, m.From}].shown),
+		Mark:  steps(m.Mark),
 	}
 }
 
@@ -456,8 +528,22 @@ func (e *Engine) led(targetName string, led *config.LED, pressed bool) panel.LED
 		return panel.LED{}
 	}
 	out := panel.LED{Color: config.Colors[led.Color]}
+	lit := led.When != "" && isOn(e.values[valueKey{targetName, led.When}])
+	if led.Level != "" {
+		// Green, yellow and red as on a meter. Without a level it is as any
+		// other LED that is not lit, in green.
+		v := e.levels[valueKey{targetName, led.Level}].shown
+		yellow, red := led.Thresholds()
+		lit, out.Color = v > 0, panel.Green
+		switch {
+		case v >= red:
+			out.Color = panel.Red
+		case v >= yellow:
+			out.Color = panel.Yellow
+		}
+	}
 	switch {
-	case led.When != "" && isOn(e.values[valueKey{targetName, led.When}]):
+	case lit:
 		out.Brightness, out.Blink = panel.On, led.Blink
 	case pressed:
 		out.Brightness = panel.On

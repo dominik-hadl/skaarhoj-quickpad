@@ -38,8 +38,12 @@ TRACK_REC_ARM b/track/recarm t/track/recarm/toggle
 TRACK_MONITOR b/track/monitor
 TRACK_VOLUME n/track/volume
 TRACK_VOLUME s/track/volume/str
+# The meter of the track. REAPER sends it as often as the "Control surface
+# display update frequency" (Preferences > Control/OSC/web, 15 Hz) allows
+# while the level changes.
+TRACK_VU n/track/vu
 
-ACTION i/action t/action/@
+ACTION i/action s/action/str t/action/@
 
 DEVICE_TRACK_FOLLOWS s/device/track/follows
 DEVICE_TRACK_FOLLOWS_DEVICE t/device/track/follows/device

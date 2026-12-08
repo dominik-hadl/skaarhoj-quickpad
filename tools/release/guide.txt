@@ -6,6 +6,8 @@ WHAT YOU NEED
 
 - A SKAARHOJ Quick Pad on the same network as this computer, in Blue Pill
   mode (for a UniSketch Quick Pad: https://wiki.skaarhoj.com/books/blue-pill-reactor/page/connecting-unisketch-controllers).
+  Without a network, a cable from the panel straight to this computer does
+  it too: see "Without a router" below.
 - REAPER on this computer. Start it once before the first step, so that it
   has saved its settings.
 
@@ -18,18 +20,22 @@ GETTING STARTED
    open the Terminal app, paste this line and press Enter, then open
    Quickpad again.
        xattr -cr /Applications/Quickpad.app
-3. Quickpad has no window. Its icon, a small grid, appears in the menu bar
-   at the top right of the screen. Click it for the menu.
-4. macOS asks whether Quickpad may find devices on the local network. Allow
-   it: that is how it reaches the panel.
-5. Quickpad offers to set up REAPER. Quit REAPER and choose "Set Up". This
-   adds the Quick Pad to REAPER's Preferences > Control/OSC/web (and keeps a
-   copy of the settings as they were).
-6. Start REAPER. The Quick Pad lights up and shows what each control does.
+3. A "Getting Started" window opens and ticks off what is needed:
+   - Finding the panel. macOS asks whether Quickpad may find devices on the
+     local network. Allow it: that is how it reaches the panel.
+   - Setting up REAPER. Quit REAPER and click "Set Up REAPER…". This adds the
+     Quick Pad to REAPER's Preferences > Control/OSC/web (and keeps a copy
+     of the settings as they were).
+   - Starting REAPER. The Quick Pad lights up and shows what each control
+     does.
+4. After that, Quickpad has no window. Its icon, a small grid, sits in the
+   menu bar at the top right of the screen. Click it for the menu.
 
-The icon is dimmed until the panel is found. The menu says what Quickpad is
-waiting for. "Start at Login" starts it whenever you log in, so that the
-panel just works.
+The icon is dimmed until the panel is found. The top of the menu says how
+the panel and REAPER are doing, with a green dot for what is there, and what
+Quickpad is waiting for. Choose such a line for what there is to do about
+it. "Start at Login", under Settings, starts Quickpad whenever you log in,
+so that the panel just works.
 {{- else -}}
 GETTING STARTED
 
@@ -64,6 +70,8 @@ Always
 
 Page "record"
     Knob 8   turn: choose the track             push: arm it (red: armed)
+             The bar at the bottom of its display is the level of the
+             track. Keep the loudest notes below the small marker (-6 dB).
     9        input monitoring of the track
     10       metronome
     11       loop
@@ -71,20 +79,71 @@ Page "record"
 
 Page "mix"
     Knob 8   turn: volume of the track          push: arm it
+             Its display has the level bar too.
     9, 10    previous track, next track
     11       solo
     12       mute
 
 Page "setup"
     Knob 8   turn: tempo
-    9        new track
+    9        new track                          hold: save the project
     10       metronome
-    11       loop
-    12       save the project
+    11       count-in before recording on/off (see below)
+    12       tap the tempo: press it in time with the music
 
 Every display shows what its control does, and the lights show the state:
 green while playing, blinking red while recording, and so on. "Hold" means
-keeping the control down for half a second.
+keeping the control down for half a second. A display that says "Waiting
+for REAPER" has not heard from REAPER yet: start REAPER.
+
+The count-in needs the free SWS extension for REAPER
+(https://www.sws-extension.org); without it, the button does nothing. Its
+light does not show whether the count-in is on: REAPER shows that when you
+right-click its metronome button.
+
+{{if .Mac -}}
+"Show Controls" in the menu shows this list as a picture of the panel, for
+the controls as they are now, also after you have changed them.
+{{- else -}}
+"quickpad.exe controls" prints this list for the controls as they are now,
+also after you have changed them, and "quickpad.exe controls -html
+controls.html" writes it as a web page with a picture of the panel.
+{{- end}}
+
+
+WITHOUT A ROUTER
+
+A Quick Pad in Blue Pill mode takes its network address from a router. On a
+cable straight from the panel to the computer, or on a switch without a
+router (as in a stage case), nobody gives it one. Quickpad can:
+{{if .Mac}}
+choose Settings > Direct Cable > "Give the Panel Its Address" in the menu.
+{{- else}}
+start it from a terminal as   quickpad.exe -direct
+{{- end}}
+
+It then gives the panel its address wherever this computer has a network
+connection on which it got no address from a router itself (a "self-assigned"
+address, 169.254.x.x), and only there, so a normal network is not disturbed.
+The computer needs nothing set up: leave its network adapter as it is.
+
+Only SKAARHOJ panels get an address. Other devices on the same cable or
+switch that ask for one are left alone, as they may be better off without.
+{{if .Mac -}}
+They are listed under Settings > Direct Cable, each with what it calls itself
+and its hardware address. If your panel shows up there without a tick, tick
+it; to keep a device from getting an address, remove its tick.
+{{- else -}}
+quickpad says so when one asks. If it is your panel after all, start
+quickpad with its hardware address:   quickpad.exe -direct -device 92:A1:DA:00:11:22
+{{- end}}
+
+After the cable is connected, the computer takes up to a minute to notice
+that there is no router. If the panel is not found after that, it has given
+up asking: restart it by unplugging its power for a moment. If the system
+asks whether Quickpad may accept incoming network connections, allow it.
+On a Mac, switch off Internet Sharing for that adapter: it does the same job
+and the two get in each other's way.
 
 
 CHANGING WHAT THE CONTROLS DO
@@ -100,16 +159,38 @@ uses the quickpad.yaml next to it when there is one.
 {{- end}}
 
 
+NEW VERSIONS
+
+{{if .Mac -}}
+Quickpad looks for a newer version once a day at
+https://github.com/dominik-hadl/skaarhoj-quickpad/releases and shows it at
+the top of its menu ("Update to Quickpad …"). Choose that line to see what
+is new and to install it: Quickpad downloads the new app, puts it in the
+place of this one and starts again. Nothing is installed without your
+asking. Help > "Check for Updates…" looks right away, and Settings > "Look
+for Updates Automatically" switches the daily look off.
+{{- else -}}
+"quickpad.exe update" says whether there is a newer version at
+https://github.com/dominik-hadl/skaarhoj-quickpad/releases
+{{- end}}
+
+
 IF SOMETHING DOES NOT WORK
 
 {{if .Mac -}}
 - The icon stays dimmed: the panel was not found. Is it in Blue Pill mode
+  (to switch that on, connect the panel's USB port to the Mac as well and
+  choose Settings > "Switch On Blue Pill Mode over USB…")
   and on the same network? Is Quickpad allowed under System Settings >
-  Privacy & Security > Local Network?
+  Privacy & Security > Local Network? On a cable without a router, see
+  "Without a router" above.
 - The panel shows the controls but REAPER does not react: in REAPER, look at
   Preferences > Control/OSC/web. There should be one device "Quickpad". If
-  it is missing, quit REAPER and choose "Set Up REAPER…" in the menu.
-- "Show Log" in the menu shows what Quickpad has been doing.
+  it is missing, quit REAPER and choose Settings > "Set Up REAPER…" in the
+  menu.
+- After a new version of Quickpad, the menu says that REAPER's setup needs
+  an update: quit REAPER and choose that line.
+- Help > "Show Log" in the menu shows what Quickpad has been doing.
 - Quickpad also works from a terminal:
       /Applications/Quickpad.app/Contents/MacOS/Quickpad help
 {{- else -}}
@@ -118,5 +199,7 @@ IF SOMETHING DOES NOT WORK
 - The panel shows the controls but REAPER does not react: in REAPER, look at
   Preferences > Control/OSC/web. There should be one device "Quickpad". If
   it is missing, quit REAPER and run "quickpad.exe setup".
+- After a new version of quickpad, it asks to update REAPER's setup: quit
+  REAPER and press Enter.
 - "quickpad.exe -verbose" shows everything the panel and REAPER send.
 {{- end}}

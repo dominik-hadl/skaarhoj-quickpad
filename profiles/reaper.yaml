@@ -16,12 +16,21 @@
 #           [ 6 ] undo (hold: redo)
 #
 #  Page "record":  ( 8 ) turn: choose the track   push: arm it
+#                        The bar in its display is the level of the track.
 #                  [ 9 ] input monitoring  [ 10 ] click  [ 11 ] loop
 #                  [ 12 ] add a marker (hold: save the project)
 #  Page "mix":     ( 8 ) turn: volume of the track   push: arm it
+#                        Its display has the level bar too.
 #                  [ 9 ] previous track  [ 10 ] next track  [ 11 ] solo  [ 12 ] mute
 #  Page "setup":   ( 8 ) turn: tempo
-#                  [ 9 ] new track  [ 10 ] click  [ 11 ] loop  [ 12 ] save
+#                  [ 9 ] new track (hold: save the project)  [ 10 ] click
+#                  [ 11 ] count-in before recording (needs the SWS extension)
+#                  [ 12 ] tap the tempo
+#
+# "quickpad controls" (in the app: "Show Controls" in the menu) shows this
+# list as it is now, made from this file. It takes its words from the "help"
+# of each action, LED, meter and control, so change those along with what a
+# control does.
 #
 # "quickpad setup" prepares REAPER for this. To do it by hand instead:
 # Preferences > Control/OSC/web > Add > "OSC (Open Sound Control)", mode
@@ -29,16 +38,31 @@
 # local listen port 8000.
 #
 # Numbers after /action are REAPER action IDs: right-click an action in
-# REAPER's Actions window and choose "Copy selected action command ID".
+# REAPER's Actions window and choose "Copy selected action command ID". An
+# action of an extension has a name instead, which goes to /action/str.
+#
+# A control can show values that REAPER reports: "text_from: /track/name" in
+# place of "text: ...", an LED that is lit "when: /play" is on, and a "meter"
+# that draws a level as a bar ("led: {level: /track/vu}" shows one as green,
+# yellow and red instead). REAPER only knows the addresses in its pattern
+# file, Quickpad.ReaperOSC. Until REAPER has reported something, the displays
+# with such values say that they wait for it.
 
 # The Quick Pad's address, for example 192.168.1.50. Without it, quickpad
 # looks for the panel on the local network.
 # panel: 192.168.1.50
 
+# Where the controls sit on the panel, row by row. "quickpad controls" draws
+# them like that.
+layout:
+  - [7, 8, 9, 10, 11, 12]
+  - [1, 2, 3, 4, 5, 6]
+
 targets:
   reaper:
     type: osc
     app: reaper # lets "quickpad setup" prepare REAPER for this target
+    # name: REAPER # what the panel calls it while it waits for it
     send: 127.0.0.1:8000
     listen: 127.0.0.1:9000
     start:
@@ -55,42 +79,44 @@ global:
     title: "Hold: to start"
     text: "<MARK"
     led: {color: cyan}
-    press: {send: /action, args: [40172]} # Markers: Go to previous marker/project start
-    hold: {send: /action, args: [40042]} # Transport: Go to start of project
+    press: {send: /action, args: [40172], help: previous marker} # Markers: Go to previous marker/project start
+    hold: {send: /action, args: [40042], help: go to the start} # Transport: Go to start of project
   2:
     title: "Hold: to end"
     text: "MARK>"
     led: {color: cyan}
-    press: {send: /action, args: [40173]} # Markers: Go to next marker/project end
-    hold: {send: /action, args: [40043]} # Transport: Go to end of project
+    press: {send: /action, args: [40173], help: next marker} # Markers: Go to next marker/project end
+    hold: {send: /action, args: [40043], help: go to the end} # Transport: Go to end of project
   3:
     title: Transport
     text: STOP
-    led: {color: white, when: /stop}
-    press: {send: /stop}
+    led: {color: white, when: /stop, help: stopped}
+    press: {send: /stop, help: stop}
   4:
     title: Transport
     text: PLAY
-    led: {color: green, when: /play}
-    press: {send: /play}
+    led: {color: green, when: /play, help: playing}
+    press: {send: /play, help: play}
   5:
     title: Transport
     text: REC
-    led: {color: red, when: /record, blink: 4}
-    press: {send: /record}
+    led: {color: red, when: /record, blink: 4, help: recording}
+    press: {send: /record, help: record}
   6:
     title: "Hold: redo"
     text: UNDO
     led: {color: amber}
-    press: {send: /action, args: [40029]} # Edit: Undo
-    hold: {send: /action, args: [40030]} # Edit: Redo
+    press: {send: /action, args: [40029], help: undo} # Edit: Undo
+    hold: {send: /action, args: [40030], help: redo} # Edit: Redo
   7:
     # Turn to move through the project, push for the next page. For bars and
     # beats instead of the time, use /beat/str.
     title: "Page: {page}"
     text_from: /time/str
+    help: the page, and the position in the project
     led: {color: purple}
     turn:
+      help: move through the project
       cw: {send: /scrub, args: [1.0]}
       ccw: {send: /scrub, args: [-1.0]}
     press: {page: next}
@@ -100,91 +126,116 @@ pages:
     controls:
       8:
         # Turn to choose the track, push to arm it. Red: armed.
+        #
+        # The bar along the bottom of the display is the meter of the track,
+        # to check the level before a take: for an armed track, REAPER's
+        # meter shows what comes in. REAPER reports the level as a number
+        # from 0 to 1 over the range of its meters (Preferences > Appearance
+        # > Track Meters): (dB - minimum) / (maximum - minimum). With -62 to
+        # +6 dB, 0.82 is -6 dB and 0.91 is 0 dB. The marker on the bar is at
+        # -6 dB: keep the loudest notes below it.
         title: "Push: arm"
         text_from: /track/name
-        led: {color: red, when: /track/recarm, idle: "off"}
+        help: the name of the track
+        meter: {from: /track/vu, mark: 0.82, help: "level of the track (marker: -6 dB)"}
+        led: {color: red, when: /track/recarm, idle: "off", help: armed}
         turn:
+          help: choose the track
           cw: {send: /action, args: [40285]} # Track: Go to next track
           ccw: {send: /action, args: [40286]} # Track: Go to previous track
-        press: {send: /track/recarm/toggle}
+        press: {send: /track/recarm/toggle, help: arm the track for recording}
       9:
         title: Input
         text: MON
-        led: {color: green, when: /track/monitor}
-        press: {toggle: /track/monitor}
+        led: {color: green, when: /track/monitor, help: the input is heard}
+        press: {toggle: /track/monitor, help: input monitoring of the track on and off}
       10:
         title: Metronome
         text: CLICK
-        led: {color: yellow, when: /click}
-        press: {send: /click}
+        led: {color: yellow, when: /click, help: the metronome is on}
+        press: {send: /click, help: metronome on and off}
       11:
         title: Repeat
         text: LOOP
-        led: {color: blue, when: /repeat}
-        press: {send: /repeat}
+        led: {color: blue, when: /repeat, help: looping}
+        press: {send: /repeat, help: loop on and off}
       12:
         title: "Hold: save"
         text: "+MARK"
         led: {color: cyan}
-        press: {send: /action, args: [40157]} # Markers: Insert marker at current position
-        hold: {send: /action, args: [40026]} # File: Save project
+        press: {send: /action, args: [40157], help: add a marker here} # Markers: Insert marker at current position
+        hold: {send: /action, args: [40026], help: save the project} # File: Save project
 
   - name: mix
     controls:
       8:
-        # Turn for the volume of the track, push to arm it. Red: armed.
+        # Turn for the volume of the track, push to arm it. Red: armed. The
+        # bar is the meter of the track, as on the page "record".
         title_from: /track/name
         text_from: /track/volume/str
-        led: {color: red, when: /track/recarm, idle: "off"}
-        turn: {adjust: /track/volume, step: 0.01}
-        press: {send: /track/recarm/toggle}
+        help: the name of the track and its volume
+        meter: {from: /track/vu, mark: 0.82, help: "level of the track (marker: -6 dB)"}
+        led: {color: red, when: /track/recarm, idle: "off", help: armed}
+        turn: {adjust: /track/volume, step: 0.01, help: volume of the track}
+        press: {send: /track/recarm/toggle, help: arm the track for recording}
       9:
         title: Track
         text: PREV
         led: {color: cyan}
-        press: {send: /action, args: [40286]} # Track: Go to previous track
+        press: {send: /action, args: [40286], help: previous track} # Track: Go to previous track
       10:
         title: Track
         text: NEXT
         led: {color: cyan}
-        press: {send: /action, args: [40285]} # Track: Go to next track
+        press: {send: /action, args: [40285], help: next track} # Track: Go to next track
       11:
         title: Track
         text: SOLO
-        led: {color: yellow, when: /track/solo}
-        press: {send: /track/solo/toggle}
+        led: {color: yellow, when: /track/solo, help: soloed}
+        press: {send: /track/solo/toggle, help: solo the track}
       12:
         title: Track
         text: MUTE
-        led: {color: amber, when: /track/mute}
-        press: {send: /track/mute/toggle}
+        led: {color: amber, when: /track/mute, help: muted}
+        press: {send: /track/mute/toggle, help: mute the track}
 
   - name: setup
     controls:
       8:
         title: Tempo
         text_from: /tempo/str
+        help: the tempo
         led: {color: pink}
         turn:
+          help: tempo
           cw: {send: /tempo/rotary, args: [1.0]}
           ccw: {send: /tempo/rotary, args: [-1.0]}
       9:
-        title: Track
+        title: "Hold: save"
         text: NEW
         led: {color: green}
-        press: {send: /action, args: [40001]} # Track: Insert new track
+        press: {send: /action, args: [40001], help: new track} # Track: Insert new track
+        hold: {send: /action, args: [40026], help: save the project} # File: Save project
       10:
         title: Metronome
         text: CLICK
-        led: {color: yellow, when: /click}
-        press: {send: /click}
+        led: {color: yellow, when: /click, help: the metronome is on}
+        press: {send: /click, help: metronome on and off}
       11:
-        title: Repeat
-        text: LOOP
-        led: {color: blue, when: /repeat}
-        press: {send: /repeat}
+        # REAPER itself has no action for the count-in (40363, next to the
+        # metronome's 40364, only opens the metronome settings). This one is
+        # "SWS/AW: Toggle count-in before recording" of the SWS extension
+        # (https://www.sws-extension.org), and does nothing without it.
+        # REAPER does not report whether an action is on, so the LED cannot
+        # show it: REAPER's metronome settings do (right-click its metronome
+        # button).
+        # IDs and names: https://www.extremraym.com/cloud/reaper-action-list/
+        title: Count-in
+        text: "ON/OFF"
+        led: {color: yellow}
+        press: {send: /action/str, args: [_SWS_AWCOUNTRECTOG], help: count-in before recording on and off (needs the SWS extension)}
       12:
-        title: Project
-        text: SAVE
-        led: {color: white}
-        press: {send: /action, args: [40026]} # File: Save project
+        title: Tempo
+        text: TAP
+        led: {color: pink}
+        press: {send: /action, args: [1134], help: tap the tempo} # Transport: Tap tempo

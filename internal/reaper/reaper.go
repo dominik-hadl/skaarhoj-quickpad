@@ -86,25 +86,66 @@ func Running() bool {
 	}
 }
 
-// Installed reports whether REAPER in dir is set up with exactly this device
-// and pattern file.
-func Installed(dir string, d Device, pattern []byte) (bool, error) {
+// Status is how far REAPER is set up for a device.
+type Status int
+
+const (
+	// NotSetUp: REAPER does not know the device.
+	NotSetUp Status = iota
+	// Outdated: REAPER knows a device of that name, but not as it should be
+	// now. It was set up for another version of the program, which had
+	// another pattern file, or for other ports.
+	Outdated
+	// SetUp: REAPER has exactly this device and pattern file.
+	SetUp
+)
+
+// Check reports how far REAPER in dir is set up with this device and pattern
+// file.
+func Check(dir string, d Device, pattern []byte) (Status, error) {
 	ini, err := os.ReadFile(filepath.Join(dir, "reaper.ini"))
 	if errors.Is(err, os.ErrNotExist) {
-		return false, ErrNoSettings
+		return NotSetUp, ErrNoSettings
 	}
 	if err != nil {
-		return false, err
+		return NotSetUp, err
 	}
 	edited, _, err := edit(ini, d)
 	if err != nil {
-		return false, err
+		return NotSetUp, err
 	}
 	have, err := os.ReadFile(patternFile(dir, d))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return false, err
+		return NotSetUp, err
 	}
-	return bytes.Equal(edited, ini) && err == nil && bytes.Equal(have, pattern), nil
+	switch {
+	case bytes.Equal(edited, ini) && err == nil && bytes.Equal(have, pattern):
+		return SetUp, nil
+	case hasDevice(ini, d.Name):
+		return Outdated, nil
+	}
+	return NotSetUp, nil
+}
+
+// Installed reports whether REAPER in dir is set up with exactly this device
+// and pattern file.
+func Installed(dir string, d Device, pattern []byte) (bool, error) {
+	status, err := Check(dir, d, pattern)
+	return status == SetUp, err
+}
+
+// hasDevice reports whether reaper.ini lists an OSC device of that name.
+func hasDevice(ini []byte, name string) bool {
+	for _, line := range strings.Split(string(ini), "\n") {
+		key, value, ok := strings.Cut(strings.TrimSuffix(line, "\r"), "=")
+		if !ok || !strings.HasPrefix(key, "csurf_") {
+			continue
+		}
+		if d, ok := parseOSC(value); ok && d.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 // Install sets up REAPER in dir with the device and its pattern file. It

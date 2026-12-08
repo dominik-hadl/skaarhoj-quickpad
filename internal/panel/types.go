@@ -180,4 +180,21 @@ type Text struct {
 	Label bool
 	Line1 string
 	Line2 string
+	// Meter draws a level as a bar along the bottom edge of the tile.
+	Meter Meter
+}
+
+// MeterFull is the level of a full meter. A 64 pixel wide display has two
+// pixels per step, and a level that moves all the time changes the display
+// less often than it would with finer steps.
+const MeterFull = 32
+
+// Meter is a bar that shows a level.
+type Meter struct {
+	// Show draws the bar, also when the level is 0.
+	Show bool
+	// Level is how much of the bar is filled: 0 to MeterFull.
+	Level int
+	// Mark puts a marker on the bar at this level. 0 is no marker.
+	Mark int
 }

@@ -74,7 +74,7 @@ func Find(ctx context.Context) ([]Panel, error) {
 		wg.Go(func() {
 			tokens <- struct{}{}
 			defer func() { <-tokens }()
-			p, err := probe(ctx, net.JoinHostPort(host, strconv.Itoa(Port)))
+			p, err := probe(ctx, &net.Dialer{Timeout: dialTimeout}, net.JoinHostPort(host, strconv.Itoa(Port)))
 			mu.Lock()
 			defer mu.Unlock()
 			switch {
@@ -100,14 +100,20 @@ func Find(ctx context.Context) ([]Panel, error) {
 
 // Probe asks whether a Raw Panel answers at addr.
 func Probe(ctx context.Context, addr string) (Panel, bool) {
-	p, err := probe(ctx, addr)
+	p, err := probe(ctx, &net.Dialer{Timeout: dialTimeout}, addr)
+	return p, err == nil
+}
+
+// ProbeVia asks whether a Raw Panel answers at addr, connecting with a
+// dialer of the caller.
+func ProbeVia(ctx context.Context, dialer *net.Dialer, addr string) (Panel, bool) {
+	p, err := probe(ctx, dialer, addr)
 	return p, err == nil
 }
 
 var errNoPanel = errors.New("not a Raw Panel")
 
-func probe(ctx context.Context, addr string) (Panel, error) {
-	dialer := net.Dialer{Timeout: dialTimeout}
+func probe(ctx context.Context, dialer *net.Dialer, addr string) (Panel, error) {
 	conn, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return Panel{}, err

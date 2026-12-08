@@ -26,11 +26,16 @@ import (
 const usage = `quickpad connects a SKAARHOJ Quick Pad to the applications it controls.
 
 Usage:
-  quickpad [run] [-config FILE] [-verbose] [-no-setup] [HOST[:PORT]]
+  quickpad [run] [-config FILE] [-direct [-device ADDRESS]] [-verbose]
+           [-no-setup] [HOST[:PORT]]
       Control applications from the panel. Without -config this uses
       quickpad.yaml from the current folder or the folder of the program, or
       else the built-in REAPER configuration. Without a panel address (here
       or in the configuration) the panel is looked for on the local network.
+      With -direct, the panel may be on a cable straight to this computer,
+      or on a switch with it, without a router: quickpad then gives it its
+      address, as a router would. Other devices there get none, unless
+      -device names their hardware addresses.
 
   quickpad app
       Run as an app in the macOS menu bar. Quickpad.app does this.
@@ -43,8 +48,23 @@ Usage:
       Print the built-in configuration. To change what the controls do, save
       it as quickpad.yaml and edit that: quickpad profile > quickpad.yaml
 
+  quickpad controls [-config FILE] [-html FILE]
+      Say what every control does on every page, as the configuration has
+      it. With -html, write that as a web page that draws the panel.
+
   quickpad find
       List the panels on the local network.
+
+  quickpad usb [-port PORT] [-bluepill] [-restart]
+      Talk to a UniSketch panel over its USB cable. With -bluepill, switch
+      Blue Pill mode on; the panel restarts and reports whether it is in
+      that mode and which network address it has. With -restart, only
+      restart it and show that report (a restart may switch Blue Pill mode
+      off). Without either, say whether there is a panel on the cable.
+
+  quickpad update [-install]
+      Look for a newer version among the releases on GitHub. With -install,
+      and from inside the macOS app, put it in the place of the app.
 
   quickpad monitor [-dump FILE] [-quiet] HOST[:PORT]
       Connect to a panel, list its controls and print what it reports. Each
@@ -84,8 +104,14 @@ func main() {
 		err = setup(args)
 	case "profile":
 		_, err = os.Stdout.Write(profiles.Reaper)
+	case "controls":
+		err = controls(args)
 	case "find":
 		err = find(ctx)
+	case "usb":
+		err = usb(ctx, args)
+	case "update":
+		err = updateCommand(ctx, args)
 	case "monitor":
 		err = monitor(ctx, args)
 	case "fakepanel":

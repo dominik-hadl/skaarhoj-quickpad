@@ -122,6 +122,9 @@ type reaperSetup struct {
 	dir     string
 	devices []reaper.Device // for the targets that are a REAPER on this computer
 	missing bool            // REAPER is there, but not set up for them
+	// outdated says that all that is missing is an update: REAPER was set
+	// up by another version of the program, or for other ports.
+	outdated bool
 }
 
 func checkReaper(cfg *config.Config) (reaperSetup, error) {
@@ -144,13 +147,16 @@ func checkReaper(cfg *config.Config) (reaperSetup, error) {
 	if rs.dir, err = reaper.ResourceDir(); err != nil {
 		return rs, err
 	}
+	fresh := false
 	for _, d := range rs.devices {
-		ok, err := reaper.Installed(rs.dir, d, profiles.ReaperOSC)
+		status, err := reaper.Check(rs.dir, d, profiles.ReaperOSC)
 		if err != nil {
 			return rs, err // no REAPER here, or unreadable settings
 		}
-		rs.missing = rs.missing || !ok
+		rs.missing = rs.missing || status != reaper.SetUp
+		fresh = fresh || status == reaper.NotSetUp
 	}
+	rs.outdated = rs.missing && !fresh
 	return rs, nil
 }
 
@@ -163,13 +169,16 @@ func offerSetup(cfg *config.Config) error {
 	}
 	dir, local := rs.dir, rs.devices
 
-	const hint = "REAPER is not set up for the panel yet. To do that: quickpad setup"
+	what, question := "REAPER is not set up for the panel yet.", "Set it up now?"
+	if rs.outdated {
+		what, question = "REAPER's setup for the panel is not that of this quickpad.", "Update it now?"
+	}
 	if !isTerminal(os.Stdin) {
-		fmt.Println(hint)
+		fmt.Println(what, "To do that: quickpad setup")
 		return nil
 	}
 	in := bufio.NewReader(os.Stdin)
-	fmt.Print("REAPER is not set up for the panel yet. Set it up now? [Y/n] ")
+	fmt.Print(what, " ", question, " [Y/n] ")
 	answer, err := in.ReadString('\n')
 	if err != nil {
 		fmt.Println("\nLater: quickpad setup") // nobody there to answer
